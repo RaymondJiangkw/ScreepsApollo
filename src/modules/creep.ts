@@ -85,7 +85,7 @@ class CreepModule {
         
         this.#types[type] = {}
         // 特定型号的 Creep 按照 Controller 等级划分体型
-        for (const level of Object.keys(CONTROLLER_LEVELS))
+        for (const level of ['1', '2', '3', '4', '5', '6', '7', '8'])
             // 为了方便指定, 我们在输入的时候, 不一定需要指明所有的
             // Controller 等级对应的体型和数量. 而是输入的 Controller
             // 等级对应于体型, 数量发生变化.
@@ -130,10 +130,11 @@ class CreepModule {
      * @param roomName 申请的房间名称 (必须在控制内)
      * @param callback 申请到后执行的回调函数
      * @param workPos Creep 预计的工作地点
+     * @param dryRun 是否仅尝试, 不真正申请 (可用于 Boost, 但要提前准备资源时. 若 Global Reset, 则需要判定到底是否需要 Boost)
      */
-    acquire(type: string, roomName: string, callback: (name: string) => void, workPos?: RoomPosition) {
+    acquire(type: string, roomName: string, callback: (name: string) => void, workPos?: RoomPosition, dryRun?: boolean) {
         const repo = this.#getRepo(type, roomName)
-        if ( repo.lastCheckTick < Game.time ) {
+        if ( !dryRun && repo.lastCheckTick < Game.time ) {
             // 惰性检测: 是否有 Creep 消亡
             for ( const name of [...repo.ready, ...repo.busy] )
                 if ( !(name in Game.creeps) )
@@ -150,12 +151,15 @@ class CreepModule {
             // 此时有可用的 Creep
             const name = _.sortBy( _.filter(repo.ready, creepName => Game.creeps[creepName] && Game.creeps[creepName].ticksToLive > this.MINIMUM_TICKS_TO_LIVE), creepName => Game.creeps[creepName].pos.roomName !== roomName? Infinity : ( workPos? Game.creeps[creepName].pos.getRangeTo(workPos) : 0 ) )[0]
             assertWithMsg( typeof name === "string", `${roomName} => ${type} 匹配到的 creep 无效! 所有可用 creeps: ${JSON.stringify(repo.ready)}` )
-            assertWithMsg( A.proc.signal.Swait({ signalId: repo.signalId, lowerbound: 1, request: 1 }) === OK, `申请 模块型号 '${type}', 管辖房间 '${roomName}' 的 Creep 时, 管理闲置数量的信号量数值与闲置数量不匹配` )
-            _.remove( repo.ready, v => v === name )
-            repo.busy.push(name)
+            if ( !dryRun ) {
+                assertWithMsg( A.proc.signal.Swait({ signalId: repo.signalId, lowerbound: 1, request: 1 }) === OK, `申请 模块型号 '${type}', 管辖房间 '${roomName}' 的 Creep 时, 管理闲置数量的信号量数值与闲置数量不匹配` )
+                _.remove( repo.ready, v => v === name )
+                repo.busy.push(name)
+            }
             callback(name)
             return OK
         } else {
+            if ( dryRun ) return OK
             const ret = A.proc.signal.Swait({ signalId: repo.signalId, lowerbound: 1, request: 1 })
             // 请求时判定: 是否需要生产新的 Creep
             this.#replenish(type, roomName, workPos)

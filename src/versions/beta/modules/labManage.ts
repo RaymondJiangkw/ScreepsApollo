@@ -10,7 +10,7 @@
 
 import { Apollo as A } from '@/framework/apollo'
 import { planModule as P } from '@/modules/plan'
-import { transferModule as T } from "@/modules/transfer"
+import { getTransferUnit, transferModule as T } from "@/modules/transfer"
 import { assertWithMsg, floorTo5X, getFileNameAndLineNumber, log, LOG_DEBUG, LOG_ERR } from "@/utils"
 import { getCentralTransferUnit } from './centralTransfer'
 import { getLabInfo, getStorageMinMaintainAmount, getTerminalBuyInfo, getTerminalMaintainAmount, getTerminalMaintainTypes, getTerminalMaxMaintainAmount, getTerminalMinMaintainAmount, getTerminalSellList } from '../config.production'
@@ -159,7 +159,7 @@ class Labs {
                 assignedResourceForCoreLab0: null, assignedResourceForCoreLab1: null
             }
         }
-        const planInfo = P.plan(roomName, "unit", "labUnit")
+        const planInfo = P.plan(roomName, "unit", "labUnit", true)
         assertWithMsg( !!planInfo, `为 ${roomName} 创建 Lab 管理模块, Lab 必须可被规划` )
         const leftTop = planInfo.leftTops[0]
         const labPoses = {
@@ -337,7 +337,7 @@ class Labs {
                 const capacity = A.res.query(lab.id, A.res.CAPACITY_MINERAL)
                 if ( amount <= 0 ) return A.proc.signal.Swait({ signalId: this.mineral2amount[this.lab2Mineral[`coreLab0`]], lowerbound: 1, request: 0 })
                 if ( capacity <= 0 ) return A.res.request({ id: lab.id, resourceType: A.res.CAPACITY_MINERAL, amount: { lowerbound: 1, request: 0 } })
-                const transferAmount = Math.min(amount, capacity)
+                const transferAmount = Math.floor(Math.min(amount, capacity, getTransferUnit(Game.rooms[roomName].controller.level)) / 30) * 30
                 assertWithMsg( A.res.request({ id: lab.id, resourceType: A.res.CAPACITY_MINERAL, amount: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
                 // 已经预约过
                 // assertWithMsg( A.res.request({ id: storage.id, resourceType: this.lab2Mineral[`coreLab0`], amount: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
@@ -345,6 +345,10 @@ class Labs {
                 T.transfer(storage.id, lab.id, this.lab2Mineral[`coreLab0`], transferAmount, { callback: () => {
                     assertWithMsg( A.proc.signal.Swait({ signalId: this.mineral2amount[this.lab2Mineral[`coreLab0`]], lowerbound: transferAmount, request: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
                     assertWithMsg( A.proc.signal.Ssignal({ signalId: mineralTransferDoneSignal0, request: 1 }) === A.proc.OK, getFileNameAndLineNumber() )
+                }, loseCallback: (amount, resourceType) => {
+                    // 仍然 Signal 但是在 Boost 时校验
+                    assertWithMsg( A.res.signal(coreLab0Id, resourceType, amount) === A.proc.OK, getFileNameAndLineNumber() )
+                    assertWithMsg( A.res.request({ id: coreLab0Id, resourceType: A.res.CAPACITY_MINERAL, amount }) === A.proc.OK, getFileNameAndLineNumber() )
                 } })
                 return A.proc.OK
             }], 
@@ -413,7 +417,7 @@ class Labs {
                 const capacity = A.res.query(lab.id, A.res.CAPACITY_MINERAL)
                 if ( amount <= 0 ) return A.proc.signal.Swait({ signalId: this.mineral2amount[this.lab2Mineral[`coreLab1`]], lowerbound: 1, request: 0 })
                 if ( capacity <= 0 ) return A.res.request({ id: lab.id, resourceType: A.res.CAPACITY_MINERAL, amount: { lowerbound: 1, request: 0 } })
-                const transferAmount = Math.min(amount, capacity)
+                const transferAmount = Math.floor(Math.min(amount, capacity, getTransferUnit(Game.rooms[roomName].controller.level)) / 30) * 30
                 assertWithMsg( A.res.request({ id: lab.id, resourceType: A.res.CAPACITY_MINERAL, amount: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
                 // 已经预约过
                 // assertWithMsg( A.res.request({ id: storage.id, resourceType: this.lab2Mineral[`coreLab1`], amount: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
@@ -421,6 +425,10 @@ class Labs {
                 T.transfer(storage.id, lab.id, this.lab2Mineral[`coreLab1`], transferAmount, { callback: () => {
                     assertWithMsg( A.proc.signal.Swait({ signalId: this.mineral2amount[this.lab2Mineral[`coreLab1`]], lowerbound: transferAmount, request: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
                     assertWithMsg( A.proc.signal.Ssignal({ signalId: mineralTransferDoneSignal1, request: 1 }) === A.proc.OK, getFileNameAndLineNumber() )
+                }, loseCallback: (amount, resourceType) => {
+                    // 仍然 Signal 但是在 Boost 时校验
+                    assertWithMsg( A.res.signal(coreLab1Id, resourceType, amount) === A.proc.OK, getFileNameAndLineNumber() )
+                    assertWithMsg( A.res.request({ id: coreLab1Id, resourceType: A.res.CAPACITY_MINERAL, amount }) === A.proc.OK, getFileNameAndLineNumber() )
                 } })
                 return A.proc.OK
             }], 
@@ -689,6 +697,11 @@ class Labs {
                         assertWithMsg( A.proc.signal.Swait({ signalId: cleanUpSignal, lowerbound: 1, request: 1 }) === A.proc.OK, `${roomName}: Sub Lab ${subLabIdx} Restart` )
                         return [ A.proc.STOP_ERR, `无法找到 Sub Lab ${subLabIdx} ${roomName}` ] as [ typeof A.proc.STOP_ERR, string ]
                     }
+                    // 等待冷却时 sleep, 但是刚好反应完, 更换了配方, 此时苏醒会出现 mismatch
+                    if ( !!subLab.mineralType && subLab.mineralType !== this.productCurrent.resourceType && A.res.query(subLab.id, subLab.mineralType) > 0 ) {
+                        assertWithMsg( A.proc.signal.Swait({ signalId: cleanUpSignal, lowerbound: 1, request: 1 }) === A.proc.OK, `${roomName}: Sub Lab ${subLabIdx} Restart Cleanup` )
+                        return [ A.proc.OK_STOP_CUSTOM, 'restart' ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
+                    }
                     // 触发储存
                     if ( A.res.query(subLab.id, this.productCurrent.resourceType) >= LAB_MINERAL_CAPACITY / 2 ) {
                         const storage = Game.rooms[roomName].storage
@@ -713,11 +726,15 @@ class Labs {
                     }
                     if ( A.res.query(coreLab0.id, this.productCurrent.assignedResourceForCoreLab0) < LAB_REACTION_AMOUNT ) return A.res.request({ id: coreLab0.id, resourceType: this.productCurrent.assignedResourceForCoreLab0, amount: { lowerbound: LAB_REACTION_AMOUNT, request: 0 } })
                     if ( A.res.query(coreLab1.id, this.productCurrent.assignedResourceForCoreLab1) < LAB_REACTION_AMOUNT ) return A.res.request({ id: coreLab1.id, resourceType: this.productCurrent.assignedResourceForCoreLab1, amount: { lowerbound: LAB_REACTION_AMOUNT, request: 0 } })
+
+                    const ret = subLab.runReaction(coreLab0, coreLab1)
+                    if ( ret !== OK ) return A.proc.OK_STOP_CURRENT
                     
                     assertWithMsg( A.res.request({ id: subLab.id, resourceType: A.res.CAPACITY_MINERAL, amount: LAB_REACTION_AMOUNT }) === A.proc.OK, getFileNameAndLineNumber() )
                     assertWithMsg( A.res.request({ id: coreLab0.id, resourceType: this.productCurrent.assignedResourceForCoreLab0, amount: LAB_REACTION_AMOUNT }) === A.proc.OK, getFileNameAndLineNumber() )
                     assertWithMsg( A.res.request({ id: coreLab1.id, resourceType: this.productCurrent.assignedResourceForCoreLab1, amount: LAB_REACTION_AMOUNT }) === A.proc.OK, getFileNameAndLineNumber() )
-                    assertWithMsg( subLab.runReaction(coreLab0, coreLab1) === OK, getFileNameAndLineNumber() )
+                    
+                    assertWithMsg( ret === OK, ret + ` ${this.productCurrent.assignedResourceForCoreLab0}, ${this.productCurrent.assignedResourceForCoreLab1} ` + getFileNameAndLineNumber() )
                     assertWithMsg( A.proc.signal.Swait({ signalId: this.productCurrent.remainingAmountSignal, lowerbound: LAB_REACTION_AMOUNT, request: LAB_REACTION_AMOUNT }) === A.proc.OK, getFileNameAndLineNumber() )
                     A.timer.add(Game.time + 1, (subLabId, coreLab0Id, coreLab1Id) => {
                         A.res.signal(subLabId, this.productCurrent.resourceType, LAB_REACTION_AMOUNT)
@@ -790,7 +807,7 @@ class Labs {
                     const capacity = A.res.query(lab.id, A.res.CAPACITY_MINERAL)
                     if ( amount <= 0 ) return A.proc.signal.Swait({ signalId: this.mineral2amount[this.lab2Mineral[`subLab${subLabIdx}`]], lowerbound: 1, request: 0 })
                     if ( capacity <= 0 ) return A.res.request({ id: lab.id, resourceType: A.res.CAPACITY_MINERAL, amount: { lowerbound: 1, request: 0 } })
-                    const transferAmount = Math.min(amount, capacity)
+                    const transferAmount = Math.floor(Math.min(amount, capacity, getTransferUnit(Game.rooms[roomName].controller.level)) / 30) * 30
                     assertWithMsg( A.res.request({ id: lab.id, resourceType: A.res.CAPACITY_MINERAL, amount: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
                     // 已经预约过
                     // assertWithMsg( A.res.request({ id: storage.id, resourceType: this.lab2Mineral[`subLab${subLabIdx}`], amount: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
@@ -798,6 +815,10 @@ class Labs {
                     T.transfer(storage.id, lab.id, this.lab2Mineral[`subLab${subLabIdx}`], transferAmount, { callback: () => {
                         assertWithMsg( A.proc.signal.Swait({ signalId: this.mineral2amount[this.lab2Mineral[`subLab${subLabIdx}`]], lowerbound: transferAmount, request: transferAmount }) === A.proc.OK, getFileNameAndLineNumber() )
                         assertWithMsg( A.proc.signal.Ssignal({ signalId: oneTimeMineralFillingDone, request: 1 }) === A.proc.OK, getFileNameAndLineNumber() )
+                    }, loseCallback: (amount, resourceType) => {
+                        // 仍然 Signal 但是在 Boost 时校验
+                        assertWithMsg( A.res.signal(subLabId, resourceType, amount) === A.proc.OK, getFileNameAndLineNumber() )
+                        assertWithMsg( A.res.request({ id: subLabId, resourceType: A.res.CAPACITY_MINERAL, amount }) === A.proc.OK, getFileNameAndLineNumber() )
                     } })
                     return A.proc.OK
                 }], 
@@ -895,17 +916,11 @@ class LabModule {
             }, 
             () => {
                 if ( !targetLabId ) return A.proc.OK
-                // 提前使用资源
                 else return A.res.request([{ id: targetLabId, resourceType: compoundInfo.resourceType, amount: bodyPartsCount * 30 }, { id: targetLabId, resourceType: RESOURCE_ENERGY, amount: bodyPartsCount * 20 }])
             }
         ]]
     }
     boost(handler: () => [string, Id<StructureLab>, MineralBoostConstant, number], getCreepName: () => string, setCreepName: (name: string) => void) {
-        const creep = Game.creeps[getCreepName()]
-        if ( !creep ) {
-            setCreepName(null)
-            return [ A.proc.STOP_ERR, `无法找到 Creep ${getCreepName()}` ] as [ typeof A.proc.STOP_ERR, string ]
-        }
         const roomName = handler()[0]
         const labId = handler()[1]
         const compound = handler()[2]
@@ -926,15 +941,47 @@ class LabModule {
             return A.proc.OK
         }
 
+        const creep = Game.creeps[getCreepName()]
+        if ( !creep ) {
+            setCreepName(null)
+
+            // Boost 中消失, 需要归还资源
+            const maxBoostableBodyPartsCount = Math.floor(lab.store[compound] / 30)
+            assertWithMsg( lab.store[compound] % 30 === 0, `运输 Compound 时, 按道理应该以 30 为单位送的` )
+            const boostBodyPartsCount = Math.min(bodyPartsCount, maxBoostableBodyPartsCount)
+
+            if ( boostBodyPartsCount < bodyPartsCount ) {
+                A.res.signal(labId, RESOURCE_ENERGY, (bodyPartsCount - boostBodyPartsCount) * 20)
+            }
+
+            assertWithMsg( A.res.signal(labId, compound, boostBodyPartsCount * 30) === OK, getFileNameAndLineNumber() )
+            assertWithMsg( A.res.signal(labId, RESOURCE_ENERGY, boostBodyPartsCount * 20) === OK, getFileNameAndLineNumber() )
+
+            return [ A.proc.STOP_ERR, `无法找到 Creep ${getCreepName()}` ] as [ typeof A.proc.STOP_ERR, string ]
+        }
+
         if ( creep.pos.getRangeTo(lab) > 1 ) {
             creep.moveTo(lab)
             return A.proc.OK_STOP_CURRENT
         }
 
-        assertWithMsg( lab.boostCreep(creep, bodyPartsCount) === OK, getFileNameAndLineNumber() )
-        A.timer.add(Game.time + 1, (compound, labName, labId, bodyPartsCount) => {
-            assertWithMsg( A.res.signal(labId, A.res.CAPACITY_MINERAL, bodyPartsCount * 30) === OK, getFileNameAndLineNumber() )
-            assertWithMsg( A.res.signal(labId, A.res.CAPACITY_ENERGY, bodyPartsCount * 20) === OK, getFileNameAndLineNumber() )
+        // Energy 一定成功, 但是 Mineral 可能中途丢失
+        const maxBoostableBodyPartsCount = Math.floor(lab.store[compound] / 30)
+        assertWithMsg( lab.store[compound] % 30 === 0, `运输 Compound 时, 按道理应该以 30 为单位送的` )
+        const boostBodyPartsCount = Math.min(bodyPartsCount, maxBoostableBodyPartsCount)
+
+        if ( boostBodyPartsCount < bodyPartsCount ) {
+            // 此时发生了资源丢失
+            // 归还多余能量
+            A.res.signal(labId, RESOURCE_ENERGY, (bodyPartsCount - boostBodyPartsCount) * 20)
+            // 归还虚假存在的资源
+            // A.res.signal(labId, A.res.CAPACITY_MINERAL, (bodyPartsCount - boostBodyPartsCount) * 30)
+        }
+
+        assertWithMsg( lab.boostCreep(creep, boostBodyPartsCount) === OK, getFileNameAndLineNumber() )
+        A.timer.add(Game.time + 1, (compound, labName, labId, boostBodyPartsCount) => {
+            assertWithMsg( A.res.signal(labId, A.res.CAPACITY_MINERAL, boostBodyPartsCount * 30) === OK, getFileNameAndLineNumber() )
+            assertWithMsg( A.res.signal(labId, A.res.CAPACITY_ENERGY, boostBodyPartsCount * 20) === OK, getFileNameAndLineNumber() )
             // 检查是否已经完成了所有的 Boost
             const labRepo = getLabs(roomName)
             if ( A.proc.signal.getValue(labRepo.mineral2amount[compound]) === 0 && A.res.query(labId, compound) === 0 && !!Game.getObjectById(labId) && (Game.getObjectById(labId) as StructureLab).store[compound] <= 0 ) {
@@ -946,7 +993,7 @@ class LabModule {
                 assertWithMsg( A.proc.signal.Swait({ signalId: labRepo.boostSignal[labName], lowerbound: 1, request: 1 }) === A.proc.OK, getFileNameAndLineNumber() )
                 A.proc.signal.Ssignal({ signalId: labRepo.productSignal[labName], request: 1 })
             }
-        }, [ compound, labRepo.mineral2lab[compound], lab.id, bodyPartsCount ], `更新 ${lab.id} 资源状态`)
+        }, [ compound, labRepo.mineral2lab[compound], lab.id, boostBodyPartsCount ], `更新 ${lab.id} 资源状态`)
         return A.proc.OK
     }
     // 输出当前状态

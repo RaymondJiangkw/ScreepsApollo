@@ -1,6 +1,7 @@
 import { Apollo as A } from "@/framework/apollo"
 import { planModule as P } from "@/modules/plan"
 import { creepModule as C } from "@/modules/creep"
+import { getTransferUnit, transferModule as T } from "@/modules/transfer"
 import { assertWithMsg, calcBodyEffectiveness, getFileNameAndLineNumber } from '@/utils'
 
 export function registerHarvestMineral() {
@@ -34,6 +35,25 @@ export function issueHarvestMineral(roomName: string) {
                 return [ A.proc.STOP_SLEEP, (mineral.ticksToRegeneration || 0) + 1 ] as [ typeof A.proc.STOP_SLEEP, number ]
             }
             return A.proc.OK
+        }, 
+        () => {
+            const mineral = Game.getObjectById(mineralId)
+            if ( containerId && !Game.getObjectById(containerId) ) {
+                A.res.removeSource(roomName, mineral.mineralType, containerId)
+                containerId = null
+                return [A.proc.STOP_ERR, `Mineral's Container 无法找到`] as [ typeof A.proc.STOP_ERR, string ]
+            }
+
+            if ( !containerId ) {
+                const structure = Game.rooms[roomName].lookForAt(LOOK_STRUCTURES, containerPos).filter(s => s.structureType === STRUCTURE_CONTAINER)[0] as StructureContainer
+                if ( structure ) {
+                    containerId = structure.id
+                    A.res.registerSource(roomName, mineral.mineralType, containerId)
+                } else return [A.proc.STOP_ERR, `Mineral's Container 无法找到`] as [ typeof A.proc.STOP_ERR, string ]
+            }
+
+            const container = Game.getObjectById(containerId)
+            return A.res.request({ id: container.id, resourceType: A.res.CAPACITY, amount: { lowerbound: CARRY_CAPACITY, request: 0 } })
         }, 
         () => C.acquire('mineral_harvester', roomName, name => workerName = name), 
         ['gotoMineral', () => {
@@ -126,4 +146,46 @@ export function issueHarvestMineral(roomName: string) {
             } else return A.proc.OK_STOP_CURRENT
         }
     ], `${roomName} => Harvest Mineral`)
+
+    const oneTimeCleanUpSignal = A.proc.signal.createSignal(1)
+
+    A.proc.createProc([
+        () => P.exist(roomName, `centralTransfer`, `storage`), 
+        () => P.exist(roomName, `${roomName}: mineral's container`, 'container'), 
+        () => P.exist(roomName, `${roomName}: extractor`, `extractor`), 
+        () => {
+            if ( containerId && !Game.getObjectById(containerId) ) {
+                const mineral = Game.getObjectById(mineralId)
+                A.res.removeSource(roomName, mineral.mineralType, containerId)
+                containerId = null
+                return [A.proc.STOP_ERR, `Mineral's Container 无法找到`] as [ typeof A.proc.STOP_ERR, string ]
+            }
+
+            if ( !containerId ) {
+                const structure = Game.rooms[roomName].lookForAt(LOOK_STRUCTURES, containerPos).filter(s => s.structureType === STRUCTURE_CONTAINER)[0] as StructureContainer
+                if ( structure ) {
+                    const mineral = Game.getObjectById(mineralId)
+                    containerId = structure.id
+                    A.res.registerSource(roomName, mineral.mineralType, containerId)
+                } else return [A.proc.STOP_ERR, `Mineral's Container 无法找到`] as [ typeof A.proc.STOP_ERR, string ]
+            }
+
+            const storage = Game.rooms[roomName].storage
+            if ( !storage ) {
+                return [A.proc.STOP_ERR, `${roomName} storage 无法找到`] as [ typeof A.proc.STOP_ERR, string ]
+            }
+            const container = Game.getObjectById(containerId)
+            for ( const resourceType in container.store ) {
+                if ( resourceType === Game.getObjectById(mineralId).mineralType ) continue
+                if ( A.res.query(Game.rooms[roomName].storage.id, A.res.CAPACITY) < container.store[resourceType] ) return A.res.request({ id: Game.rooms[roomName].storage.id, resourceType: A.res.CAPACITY, amount: { lowerbound: container.store[resourceType], request: 0 } })
+                assertWithMsg( A.proc.signal.Swait({ signalId: oneTimeCleanUpSignal, lowerbound: 1, request: 1 }) === A.proc.OK, getFileNameAndLineNumber() )
+                assertWithMsg( A.res.request({ id:  container.id, resourceType: resourceType as ResourceConstant, amount: container.store[resourceType] }) === A.proc.OK, getFileNameAndLineNumber() )
+                assertWithMsg( A.res.request({ id:  Game.rooms[roomName].storage.id, resourceType: A.res.CAPACITY, amount: container.store[resourceType] }) === A.proc.OK, getFileNameAndLineNumber() )
+                T.transfer(container.id, Game.rooms[roomName].storage.id, resourceType as ResourceConstant, container.store[resourceType], { callback: () => A.proc.signal.Ssignal({ signalId: oneTimeCleanUpSignal, request: 1 }) })
+                return A.proc.signal.Swait({ signalId: oneTimeCleanUpSignal, lowerbound: 1, request: 0 })
+            }
+
+            return A.proc.OK_STOP_CURRENT
+        }
+    ], `${roomName} Mineral's Container Clean Up 检查`)
 }

@@ -673,10 +673,10 @@ class PlanModule {
         return true
     }
     /** 规划某房间的建筑单位或连接路径 */
-    plan(roomName: string, token: 'unit', name: string): { structures: { [structureType in StructureConstant]? : {pos: RoomPosition, tag: string[]}[] }, leftTops: RoomPosition[] } | null
-    plan(roomName: string, token: 'road', name: string): { [STRUCTURE_ROAD]: {pos: RoomPosition, tag: string[]}[] } | null
+    plan(roomName: string, token: 'unit', name: string, posOnly?: boolean): { structures: { [structureType in StructureConstant]? : {pos: RoomPosition, tag: string[]}[] }, leftTops: RoomPosition[] } | null
+    plan(roomName: string, token: 'road', name: string, posOnly?: boolean): { [STRUCTURE_ROAD]: {pos: RoomPosition, tag: string[]}[] } | null
     plan(roadName: string): { [STRUCTURE_ROAD]: {pos: RoomPosition, tag: string[]}[] } | null
-    plan(arg1, arg2?, arg3?) {
+    plan(arg1, arg2?, arg3?, arg4?) {
         if ( arg2 !== undefined && arg3 !== undefined ) {
             const roomName: string = arg1
             const token: 'unit' | 'road' = arg2
@@ -690,13 +690,15 @@ class PlanModule {
                 const unitPos = this.#getUnitPos(roomName, name)
                 if ( !unitPos ) return null
                 const ret: { [structureType in StructureConstant]? : {pos: RoomPosition, tag: string[]}[] } = {}
-                unitPos.forEach(pos => {
-                    for ( const structureType of unit.structureTypes ) {
-                        if ( !(structureType in ret) ) ret[structureType] = []
-                        // Tag 越多越优先
-                        ret[structureType].push(...unit.getStructurePositions(structureType, pos).map(p => ({pos: new RoomPosition(p.x, p.y, p.roomName), tag: structureType !== STRUCTURE_RAMPART ? unit.getPositionTags(p.x - pos.x, p.y - pos.y) : []})).sort((u, v) => v.tag.length - u.tag.length))
-                    }
-                })
+                if ( !arg4 ) {
+                    unitPos.forEach(pos => {
+                        for ( const structureType of unit.structureTypes ) {
+                            if ( !(structureType in ret) ) ret[structureType] = []
+                            // Tag 越多越优先
+                            ret[structureType].push(...unit.getStructurePositions(structureType, pos).map(p => ({pos: new RoomPosition(p.x, p.y, p.roomName), tag: structureType !== STRUCTURE_RAMPART ? unit.getPositionTags(p.x - pos.x, p.y - pos.y) : []})).sort((u, v) => v.tag.length - u.tag.length))
+                        }
+                    })
+                }
                 return { structures: ret, leftTops: unitPos.map(p => new RoomPosition(p.x, p.y, p.roomName)) }
             } else if ( token === 'road' ) {
                 if ( this.#getRoads(roomName, name) === null )

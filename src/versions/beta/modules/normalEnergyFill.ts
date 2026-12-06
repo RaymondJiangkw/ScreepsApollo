@@ -66,12 +66,13 @@ export function issueFillProc(roomName: string) {
     let workerName = null
     let transfererName = null
 
-    function gotoSpawn(getWorkerName: () => string, setWorkerName: ( name: string ) => void) {
+    function gotoSpawn(getWorkerName: () => string, setWorkerName: ( name: string ) => void, getFillTarget: () => Id<StructureSpawn | StructureExtension>, setFillTarget: (id: Id<StructureSpawn | StructureExtension>) => void) {
         const creep = Game.creeps[getWorkerName()]
         /** 检测到错误, 立即释放资源 */
         if ( !creep || creep.hits < creep.hitsMax ) {
             C.cancel(getWorkerName())
             setWorkerName(null)
+            setFillTarget(null)
             return [A.proc.STOP_ERR, `Creep [${getWorkerName()}] 无法找到`] as [ typeof A.proc.STOP_ERR, string ]
         }
 
@@ -82,34 +83,59 @@ export function issueFillProc(roomName: string) {
             return A.proc.OK_STOP_CURRENT
         }
 
-        const spawns = Game.rooms[roomName].find<FIND_STRUCTURES, StructureSpawn | StructureExtension | StructureTower>(FIND_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !isBelongingToQuickEnergyFilling(s.pos) }).sort((u, v) => u.pos.getRangeTo(creep) - v.pos.getRangeTo(creep))
-
-        if ( spawns.length === 0 ) {
-            /** 此时, 本进程无用, 释放资源并休眠 */
-            C.release(getWorkerName())
-            setWorkerName(null)
-            return A.proc.STOP_SLEEP
-        }
-
         if ( creep.store.getUsedCapacity(RESOURCE_ENERGY) <= 0 ) return A.proc.OK
 
-        const spawn = spawns[0]
+        if ( !getFillTarget() || !Game.getObjectById(getFillTarget()) || Game.getObjectById(getFillTarget()).store.getFreeCapacity(RESOURCE_ENERGY) <= 0 ) {
+            setFillTarget(null)
+            let target = null
+            const reservedPos = isBelongingToQuickEnergyFilling(roomName)
+
+            if ( !reservedPos ) {
+                target = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0  })
+            } else {
+                target = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !(s.pos.x >= reservedPos.left && s.pos.x <= reservedPos.right && s.pos.y >= reservedPos.top && s.pos.y <= reservedPos.bottom) })
+            }
+
+            if ( !target ) {
+                /** 此时, 本进程无用, 释放资源并休眠 */
+                C.release(getWorkerName())
+                setWorkerName(null)
+                setFillTarget(null)
+                return A.proc.STOP_SLEEP
+            }
+
+            setFillTarget(target.id)
+        }
+        
+        const spawn = Game.getObjectById(getFillTarget())
 
         /** 已经接近 Spawn */
         if ( creep.pos.roomName === roomName && creep.pos.getRangeTo(spawn) <= 1 ) {
             const transferAmount = Math.min(spawn.store.getFreeCapacity(RESOURCE_ENERGY), creep.store[RESOURCE_ENERGY])
             creep.transfer(spawn, RESOURCE_ENERGY, transferAmount)
-            if ( spawns.length > 1 && transferAmount < creep.store[RESOURCE_ENERGY] ) {
-                creep.moveTo(spawns[1])
+            // 找下一个 Fill 目标
+            let nextTarget = null
+            const reservedPos = isBelongingToQuickEnergyFilling(roomName)
+
+            if ( !reservedPos ) {
+                nextTarget = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && s.id !== spawn.id })
+            } else {
+                nextTarget = creep.pos.findClosestByRange(FIND_MY_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !(s.pos.x >= reservedPos.left && s.pos.x <= reservedPos.right && s.pos.y >= reservedPos.top && s.pos.y <= reservedPos.bottom) && s.id !== spawn.id })
+            }
+
+            if ( !!nextTarget && transferAmount < creep.store[RESOURCE_ENERGY] ) {
+                setFillTarget(nextTarget.id)
+                creep.moveTo(nextTarget)
                 return A.proc.OK_STOP_CURRENT
-            } else if ( spawns.length > 1 && transferAmount === creep.store[RESOURCE_ENERGY] ) return A.proc.OK
-            else if ( spawns.length === 1 ) {
+            } else if ( !!nextTarget && transferAmount === creep.store[RESOURCE_ENERGY] ) return A.proc.OK_STOP_NEXT
+            else if ( !nextTarget ) {
                 if ( transferAmount === spawn.store.getFreeCapacity(RESOURCE_ENERGY) ) {
                     /** 此时, 本进程无用, 释放资源并休眠 */
                     C.release(getWorkerName())
                     setWorkerName(null)
+                    setFillTarget(null)
                     return A.proc.STOP_SLEEP
-                } else return A.proc.OK
+                } else return A.proc.OK_STOP_NEXT
             }
         }
 
@@ -118,34 +144,36 @@ export function issueFillProc(roomName: string) {
     }
 
     const gotoSource = getEnergy(roomName, () => workerName, name => workerName = name)
-
+    let harvestAndFillTarget = null
     const harvestAndFillPid = A.proc.createProc([
         () => {
             if ( !!Game.rooms[roomName] && Game.rooms[roomName].energyAvailable < Game.rooms[roomName].energyCapacityAvailable && Game.rooms[roomName].controller.level < 6 ) {
-                const spawns = Game.rooms[roomName].find<FIND_STRUCTURES, StructureSpawn | StructureExtension | StructureTower>(FIND_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !isBelongingToQuickEnergyFilling(s.pos) })
+                const reservedPos = isBelongingToQuickEnergyFilling(roomName)
+                const spawns = Game.rooms[roomName].find<FIND_STRUCTURES, StructureSpawn | StructureExtension | StructureTower>(FIND_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && (!reservedPos || !(s.pos.x >= reservedPos.left && s.pos.x <= reservedPos.right && s.pos.y >= reservedPos.top && s.pos.y <= reservedPos.bottom)) })
                 if ( spawns.length > 0 ) return A.proc.OK
                 else return A.proc.STOP_SLEEP
             } else return A.proc.STOP_SLEEP
         }, 
         () => C.acquire('worker', roomName, name => workerName = name), 
         [ 'gotoSource', gotoSource ], 
-        () => gotoSpawn(() => workerName, name => workerName = name), 
+        () => gotoSpawn(() => workerName, name => workerName = name, () => harvestAndFillTarget, id => harvestAndFillTarget = id), 
         [ 'JUMP', () => true, 'gotoSource' ]
     ], `${roomName} => Fill (harvest)`)
 
     const withdrawSource = withdrawEnergy(roomName, () => transfererName, name => transfererName = name)
-
+    let withdrawAndFillTarget = null
     const withdrawAndFillPid = A.proc.createProc([
         () => {
             if ( !!Game.rooms[roomName] && Game.rooms[roomName].energyAvailable < Game.rooms[roomName].energyCapacityAvailable && Game.rooms[roomName].controller.level >= 6 ) {
-                const spawns = Game.rooms[roomName].find<FIND_STRUCTURES, StructureSpawn | StructureExtension | StructureTower>(FIND_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && !isBelongingToQuickEnergyFilling(s.pos) })
+                const reservedPos = isBelongingToQuickEnergyFilling(roomName)
+                const spawns = Game.rooms[roomName].find<FIND_STRUCTURES, StructureSpawn | StructureExtension | StructureTower>(FIND_STRUCTURES, { filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION) && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && (!reservedPos || !(s.pos.x >= reservedPos.left && s.pos.x <= reservedPos.right && s.pos.y >= reservedPos.top && s.pos.y <= reservedPos.bottom)) })
                 if ( spawns.length > 0 ) return A.proc.OK
                 else return A.proc.STOP_SLEEP
             } else return A.proc.STOP_SLEEP
         }, 
         () => C.acquire('transferer', roomName, name => transfererName = name), 
         [ 'withdrawSource', withdrawSource ], 
-        () => gotoSpawn(() => transfererName, name => transfererName = name), 
+        () => gotoSpawn(() => transfererName, name => transfererName = name, () => withdrawAndFillTarget, id => withdrawAndFillTarget = id), 
         [ 'JUMP', () => true, 'withdrawSource' ]
     ], `${roomName} => Fill (withdraw)`)
 

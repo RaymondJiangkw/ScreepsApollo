@@ -2,7 +2,7 @@ export function getFileNameAndLineNumber() {
     const e = new Error();
     const regex = /(?:\()?(.+):(\d+):(\d+)(?:\))?$/
     const match = regex.exec(e.stack.split("\n")[2]);
-    return `${match[1]}:${match[2]}:${match[3]}`;
+    return `File Line Number: ${match[1]}:${match[2]}:${match[3]}; ${e.stack}`;
 }
 
 export function assertWithMsg(condition: boolean, message: string = 'Assert 时发生错误'): void {
@@ -217,4 +217,8 @@ export function countBodyParts(creep: Creep, bodyType: BodyPartConstant) {
 
 export function countBoostableBodyParts(creep: Creep, bodyType: BodyPartConstant) {
     return _.filter(creep.body, b => b.type === bodyType && !b.boost).length
+}
+
+export function colorRoomMap(roomName: string, ramparts: RoomPosition[], walls: RoomPosition[]) {
+    
 }

@@ -34,16 +34,16 @@ type TransferTaskDescriptor = {
 }
 
 /** 用于判定 Extension 是否属于本模块填充 */
-export function isBelongingToQuickEnergyFilling(pos: RoomPosition) {
-    const planInfo = P.plan(pos.roomName, 'unit', unitName)
+export function isBelongingToQuickEnergyFilling(roomName: string) {
+    const planInfo = P.plan(roomName, 'unit', unitName, true)
     /** 如果无法完成规划, 则一定不属于 */
     if ( planInfo === null )
-        return false
+        return null
     const leftTopPos = planInfo.leftTops[0]
-    if ( P.isExisted(pos.roomName, unitName, tagLeftContainer) || P.isExisted(pos.roomName, unitName, tagRightContainer) ) {
+    if ( P.isExisted(roomName, unitName, tagLeftContainer) || P.isExisted(roomName, unitName, tagRightContainer) ) {
         // 只有当 Container 存在时, 才判定是否属于
-        return pos.x >= leftTopPos.x + 1 && pos.y >= leftTopPos.y + 1 && pos.x <= leftTopPos.x + 5 && pos.y <= leftTopPos.y + 5
-    } else return false
+        return { left: leftTopPos.x + 1, right: leftTopPos.x + 5, top: leftTopPos.y + 1, bottom: leftTopPos.y + 5 }
+    } else return null
 }
 
 function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
@@ -135,9 +135,12 @@ function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
         /** 尝试获得能量来源 */
         let amount = 0
         let requestedSource = null
-        if ( idLink !== null && Game.getObjectById( idLink ) && A.res.query(idLink, RESOURCE_ENERGY) > 0 ) {
+        let sourceId = null
+        if ( idLink !== null && Game.getObjectById( idLink ) && P.isExisted(roomName, "centralTransfer", "transferLink") && !!Game.rooms[roomName].storage ) {
             /** === 有 Link 时 === */
-            amount = A.res.query(idLink, RESOURCE_ENERGY)
+            if ( A.res.query(idLink, RESOURCE_ENERGY) > 0 ) amount = A.res.query(idLink, RESOURCE_ENERGY)
+            else return A.res.request({ id: idLink, resourceType: RESOURCE_ENERGY, amount: { lowerbound: CARRY_CAPACITY, request: 0 } })
+            sourceId = idLink
         } else {
             /** === 无 Link / Link No Energy 时 === */
             requestedSource = A.res.requestSource( roomName, RESOURCE_ENERGY, CARRY_CAPACITY, Game.getObjectById(containerId).pos, true )
@@ -146,6 +149,7 @@ function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
             amount = A.res.query(requestedSource.id, RESOURCE_ENERGY)
             if ( amount < CARRY_CAPACITY )
                 return A.res.request({ id: requestedSource.id, resourceType: RESOURCE_ENERGY, amount: {lowerbound: CARRY_CAPACITY, request: 0} })
+            sourceId = requestedSource.id
         }
 
         const capacity = A.res.query(containerId, A.res.CAPACITY)
@@ -166,7 +170,7 @@ function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
         }
         assertWithMsg( energyGap > 0, `quickEnergyFill -> 181` )
         assertWithMsg( A.res.request({ id: containerId, resourceType: A.res.CAPACITY, amount: energyGap }, `issueQuickEnergyFillProc -> 182`) === A.proc.OK, `quickEnergyFill -> 182` )
-        if ( idLink !== null && Game.getObjectById( idLink ) && A.res.query(idLink, RESOURCE_ENERGY) > 0 ) {
+        if ( sourceId === idLink ) {
             assertWithMsg( energyGap <= amount, `issueQuickEnergyFillProc -> 170` )
             assertWithMsg( A.res.request({ id: idLink, resourceType: RESOURCE_ENERGY, amount: energyGap }, `issueQuickEnergyFillProc -> 184`) === A.proc.OK, `quickEnergyFill -> 184` )
             if ( A.proc.signal.getValue( TopSignal ) < A.proc.signal.getValue( BottomSignal ) ) {
@@ -469,7 +473,7 @@ function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
 }
 
 export function issueQuickEnergyFill(roomName: string): (() => Id<StructureLink>)[] {
-    const planInfo = P.plan(roomName, 'unit', unitName)
+    const planInfo = P.plan(roomName, 'unit', unitName, true)
     assertWithMsg( planInfo !== null, `运行快速能量填充模块的房间, 一定需要是可规划完成的` )
     const leftTopPos = planInfo.leftTops[0]
     return [ issueQuickEnergyFillProc(roomName, leftTopPos) ]

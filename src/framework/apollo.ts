@@ -492,11 +492,11 @@ class ProcessModule {
                                  ? `沙盒模式无法使用 source-map - 显示原始追踪栈<br>${_.escape(e.stack)}`
                                  : `${_.escape(sourceMappedStackTrace(e))}`;
                             /** 输出 错误 */
-                            log(LOG_ERR, errorMessage)
+                            log(LOG_ERR, errorMessage + " " + e.stack)
                             /** 存储 错误 到 Memory 中以备检查 */
-                            stackError(errorMessage)
+                            stackError(errorMessage + " " + e.stack)
                             /** 发送 错误 到邮箱 */
-                            Game.notify(errorMessage)
+                            Game.notify(errorMessage + " " + e.stack)
                         }
                         returnCode = this.STOP_ERR
                     }

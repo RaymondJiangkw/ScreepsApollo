@@ -26,7 +26,7 @@ export function registerCentralTransfer() {
             4: [ CARRY, CARRY, CARRY, CARRY, MOVE ], 
             5: [ CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, MOVE ], 
             6: [ CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, MOVE ], 
-            7: [ CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, MOVE ]
+            // 7: [ CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, MOVE ]
         }, 
         priority: C.PRIORITY_IMPORTANT, 
         amount: 1
@@ -35,7 +35,7 @@ export function registerCentralTransfer() {
 
 /** 用于判定 Extension 是否属于本模块填充 */
 export function isBelongingToCentralTransferFilling(pos: RoomPosition) {
-    const planInfo = P.plan(pos.roomName, 'unit', unitName)
+    const planInfo = P.plan(pos.roomName, 'unit', unitName, true)
     /** 如果无法完成规划, 则一定不属于 */
     if ( planInfo === null )
         return false
@@ -520,7 +520,7 @@ function issueTerminalStoreProc(roomName: string) {
 
 export function issueCentralTransfer(roomName: string) {
     const mineralType = Game.rooms[roomName].find(FIND_MINERALS)[0].mineralType
-    const planInfo = P.plan(roomName, 'unit', unitName)
+    const planInfo = P.plan(roomName, 'unit', unitName, true)
     assertWithMsg( planInfo !== null, `运行核心转移模块的房间, 一定需要是可规划完成的` )
     const leftTopPos = planInfo.leftTops[0]
     issueEnergyStoreProc(roomName, leftTopPos)

@@ -26,7 +26,8 @@ export function registerForRoom() {
             1: [ CARRY, WORK, MOVE ], 
             3: [ CARRY, CARRY, WORK, WORK, MOVE, MOVE ], 
             5: [ CARRY, CARRY, CARRY, WORK, WORK, WORK, MOVE, MOVE, MOVE ], 
-            6: [ CARRY, CARRY, CARRY, CARRY, WORK, WORK, WORK, WORK, WORK, WORK, MOVE, MOVE, MOVE, MOVE, MOVE ]
+            6: [ CARRY, CARRY, CARRY, CARRY, WORK, WORK, WORK, WORK, WORK, WORK, MOVE, MOVE, MOVE, MOVE, MOVE ], 
+            7: [ CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE ]
         }, 
         amount: 3, 
     })

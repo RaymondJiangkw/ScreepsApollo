@@ -12,7 +12,7 @@
 import { Apollo as A } from '@/framework/apollo'
 import { planModule as P } from '@/modules/plan'
 import { getTransferUnit, transferModule as T } from "@/modules/transfer"
-import { assertWithMsg, getFileNameAndLineNumber, log, LOG_DEBUG, LOG_ERR } from "@/utils"
+import { assertWithMsg, getFileNameAndLineNumber, log, LOG_DEBUG, LOG_ERR, stackLog } from "@/utils"
 import { getCentralTransferUnit } from './centralTransfer'
 import { getStorageMinMaintainAmount, getTerminalBuyInfo, getTerminalMaintainAmount, getTerminalMaintainFromStorageList, getTerminalMaxMaintainAmount, getTerminalMinMaintainAmount, getTerminalSellList } from '../config.production'
 
@@ -517,7 +517,7 @@ class MarketModule {
                 const terminal = Game.getObjectById(idTerminal) as StructureTerminal
                 const storage = Game.getObjectById(idStorage) as StructureStorage
                 // 首先判定订单是否真的被执行成功
-                const succeed = _.filter(Game.market.outgoingTransactions, tt => !!tt.order && tt.order.id === orderId).length > 0
+                const succeed = terminal.cooldown > 0
                 if ( !succeed ) {
                     // 归还资源
                     assertWithMsg( A.res.signal(terminal.id, RESOURCE_ENERGY, energyCost ) === A.proc.OK, getFileNameAndLineNumber() )
@@ -543,7 +543,7 @@ class MarketModule {
                 const terminal = Game.getObjectById(idTerminal) as StructureTerminal
                 const storage = Game.getObjectById(idStorage) as StructureStorage
                 // 首先判定订单是否真的被执行成功
-                const succeed = _.filter(Game.market.incomingTransactions, tt => !!tt.order && tt.order.id === orderId).length > 0
+                const succeed = terminal.cooldown > 0
                 if ( !succeed ) {
                     // 归还预留空间
                     assertWithMsg( A.res.signal(terminal.id, RESOURCE_ENERGY, energyCost) === A.proc.OK, getFileNameAndLineNumber() )
@@ -760,7 +760,10 @@ class MarketModule {
                     for (const resourceType in this.#repo[roomName].resourceStatus.getDescription()["buy"]) {
                         const buyAmount = this.#repo[roomName].resourceStatus.getDescription()["buy"][resourceType]
                         if ( buyAmount <= 0 ) continue
-                        const order = _.min(Game.market.getAllOrders({type: ORDER_SELL, resourceType: resourceType as ResourceConstant}).filter(o => o.amount > 0), o => o.price)
+                        const orders = Game.market.getAllOrders({type: ORDER_SELL, resourceType: resourceType as ResourceConstant}).filter(o => o.amount > 0 && _.isFinite(o.price))
+                        if ( orders.length <= 0 ) continue
+                        const order = _.min(orders, o => o.price)
+                        // console.log(order, roomName, order.roomName)
                         if ( !order || !this.tracker.isGoodBuy(resourceType as ResourceConstant, order.price, roomName, order.roomName) ) continue
                         const sellAmount = order.amount
                         const capacity = A.res.query(terminal.id, A.res.CAPACITY)
@@ -786,17 +789,23 @@ class MarketModule {
                             if ( !Game.getObjectById(idTerminal) ) return
                             const terminal = Game.getObjectById(idTerminal) as StructureTerminal
                             // 首先判定订单是否真的被执行成功
-                            const succeed = _.filter(Game.market.incomingTransactions, tt => !!tt.order && tt.order.id === orderId).length > 0
+                            const succeed = terminal.cooldown > 0
                             if ( !succeed ) {
                                 // 归还预留空间
+                                // stackLog(`${Game.time}, ${orderId}, ${executionAmount}` + " " + JSON.stringify(Game.market.incomingTransactions[0]))
                                 assertWithMsg( A.res.signal(terminal.id, RESOURCE_ENERGY, energyCost) === A.proc.OK, getFileNameAndLineNumber() )
                                 // assertWithMsg( A.res.signal(terminal.id, A.res.CAPACITY, executionAmount) === A.proc.OK, getFileNameAndLineNumber() )
                                 return
                             }
+                            const transaction = _.filter(Game.market.incomingTransactions, tt => !!tt.order && tt.order.id === orderId)[0]
+                            const realExecutionAmount = transaction.amount
+                            const realEnergyCost = Game.market.calcTransactionCost(realExecutionAmount, transaction.from, transaction.to)
+                            
                             // 此时成功完成
-                            this.#repo[roomName].resourceStatus.getDescription()["buy"][resourceType] -= executionAmount // (落袋为安, 可以直接更新)
-                            assertWithMsg( A.res.signal(terminal.id, A.res.CAPACITY, energyCost) === A.proc.OK, getFileNameAndLineNumber() )
-                            assertWithMsg( A.res.signal(terminal.id, resourceType, executionAmount) === A.proc.OK, getFileNameAndLineNumber() )
+                            this.#repo[roomName].resourceStatus.getDescription()["buy"][resourceType] -= realExecutionAmount // (落袋为安, 可以直接更新)
+                            assertWithMsg( A.res.signal(terminal.id, A.res.CAPACITY, realEnergyCost) === A.proc.OK, getFileNameAndLineNumber() )
+                            assertWithMsg( A.res.signal(terminal.id, resourceType, realExecutionAmount) === A.proc.OK, getFileNameAndLineNumber() )
+                            assertWithMsg( A.res.signal(terminal.id, RESOURCE_ENERGY, energyCost - realEnergyCost) === A.proc.OK, getFileNameAndLineNumber() )
                         }, [ order.id, resourceType, terminal.store.getUsedCapacity(resourceType as ResourceConstant), executionAmount, energyCost, terminal.id ], `执行 ${order.id}`)
 
                         return A.proc.OK_STOP_CURRENT
@@ -807,7 +816,9 @@ class MarketModule {
                 for ( const resourceType in this.#repo[roomName].resourceStatus.getDescription()["sell"] ) {
                     const sellAmount = this.#repo[roomName].resourceStatus.getDescription()["sell"][resourceType]
                     if ( sellAmount <= 0 ) continue
-                    const order = _.max(Game.market.getAllOrders({type: ORDER_BUY, resourceType: resourceType as ResourceConstant}).filter(o => o.amount > 0), o => o.price)
+                    const orders = Game.market.getAllOrders({type: ORDER_BUY, resourceType: resourceType as ResourceConstant}).filter(o => o.amount > 0 && _.isFinite(o.price))
+                    if ( orders.length <= 0 ) continue
+                    const order = _.max(orders, o => o.price)
                     if ( !order || !this.tracker.isGoodSell(resourceType as ResourceConstant, order.price, roomName, order.roomName) ) continue
                     const buyAmount = order.amount
                     const available = resourceType === RESOURCE_ENERGY ? Math.floor(A.res.query(terminal.id, RESOURCE_ENERGY) / (1 + (1. - Math.exp(-Game.map.getRoomLinearDistance(roomName, order.roomName, true) / 30.)))) : A.res.query(terminal.id, resourceType as ResourceConstant)
@@ -832,16 +843,20 @@ class MarketModule {
                         if ( !Game.getObjectById(idTerminal) ) return
                         const terminal = Game.getObjectById(idTerminal) as StructureTerminal
                         // 首先判定订单是否真的被执行成功
-                        const succeed = _.filter(Game.market.outgoingTransactions, tt => !!tt.order && tt.order.id === orderId).length > 0
+                        const succeed = terminal.cooldown > 0
                         if ( !succeed ) {
                             // 归还资源
                             assertWithMsg( A.res.signal(terminal.id, RESOURCE_ENERGY, energyCost ) === A.proc.OK, getFileNameAndLineNumber() )
                             // assertWithMsg( A.res.signal(terminal.id, resourceType, executionAmount ) === A.proc.OK, getFileNameAndLineNumber() )
                             return
                         }
+                        const transaction = _.filter(Game.market.incomingTransactions, tt => !!tt.order && tt.order.id === orderId)[0]
+                        const realExecutionAmount = transaction.amount
+                        const realEnergyCost = Game.market.calcTransactionCost(realExecutionAmount, transaction.from, transaction.to)
                         // 此时成功完成
-                        this.#repo[roomName].resourceStatus.getDescription()["sell"][resourceType] -= executionAmount
-                        assertWithMsg( A.res.signal(terminal.id, A.res.CAPACITY, energyCost + executionAmount) === A.proc.OK, getFileNameAndLineNumber() )
+                        this.#repo[roomName].resourceStatus.getDescription()["sell"][resourceType] -= realExecutionAmount
+                        assertWithMsg( A.res.signal(terminal.id, A.res.CAPACITY, realEnergyCost + realExecutionAmount) === A.proc.OK, getFileNameAndLineNumber() )
+                        assertWithMsg( A.res.signal(terminal.id, RESOURCE_ENERGY, energyCost - realEnergyCost) === A.proc.OK, getFileNameAndLineNumber() )
                     }, [ order.id, resourceType, terminal.store.getUsedCapacity(resourceType as ResourceConstant), executionAmount, energyCost, terminal.id ], `执行 ${order.id}`)
 
                     return A.proc.OK_STOP_CURRENT

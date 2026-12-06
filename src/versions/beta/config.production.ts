@@ -86,19 +86,19 @@ export function registerProduction() {
     /** 按照优先级排序, 每次从头开始扫描, 判断生产哪个 */
     (Memory as any)._prod.lab = [
         // G
-        [ RESOURCE_GHODIUM, {min: 6000, max: 12000} ], 
+        [ RESOURCE_GHODIUM, {min: 9000, max: 12000} ], 
         // XKHO_2: Ranged Attack
-        [ RESOURCE_CATALYZED_KEANIUM_ALKALIDE, { min: 6000, max: 12000 } ], 
+        [ RESOURCE_CATALYZED_KEANIUM_ALKALIDE, { min: 9000, max: 12000 } ], 
         // XLHO_2: Heal
-        [ RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE, { min: 6000, max: 12000 } ], 
+        [ RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE, { min: 9000, max: 12000 } ], 
         // XZHO_2: Move
-        [ RESOURCE_CATALYZED_ZYNTHIUM_ALKALIDE, { min: 6000, max: 12000 } ], 
+        [ RESOURCE_CATALYZED_ZYNTHIUM_ALKALIDE, { min: 9000, max: 12000 } ], 
         // XZH2_O: Dismental
-        [ RESOURCE_CATALYZED_ZYNTHIUM_ACID, { min: 6000, max: 12000 } ], 
+        [ RESOURCE_CATALYZED_ZYNTHIUM_ACID, { min: 9000, max: 12000 } ], 
         // XUH2_O: Attack
-        [ RESOURCE_CATALYZED_UTRIUM_ACID, { min: 6000, max: 12000 } ], 
+        [ RESOURCE_CATALYZED_UTRIUM_ACID, { min: 9000, max: 12000 } ], 
         // XGHO_2: Tough
-        [ RESOURCE_CATALYZED_GHODIUM_ALKALIDE, { min: 6000, max: 12000 } ], 
+        [ RESOURCE_CATALYZED_GHODIUM_ALKALIDE, { min: 9000, max: 12000 } ], 
         // XKH2_O: Carry
         [ RESOURCE_CATALYZED_KEANIUM_ACID, { min: 3000, max: 6000 } ], 
         // XUHO_2: Harvest
@@ -106,7 +106,7 @@ export function registerProduction() {
         // XGH2_O: Upgrade
         // [ RESOURCE_CATALYZED_GHODIUM_ACID, { min: 6000, max: 12000 } ], 
         // XLH2_O: Repair / Build
-        [ RESOURCE_CATALYZED_LEMERGIUM_ACID, { min: 6000, max: 12000 } ]
+        [ RESOURCE_CATALYZED_LEMERGIUM_ACID, { min: 9000, max: 12000 } ]
     ]
 }
 
