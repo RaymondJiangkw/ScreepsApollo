@@ -140,13 +140,18 @@ class Process {
     tagDict: {[tag: string]: number}
     /** 进程状态 */
     state: typeof PROCESS_STATE_SLEEP | typeof PROCESS_STATE_READY | typeof PROCESS_STATE_STUCK | typeof PROCESS_STATE_RUNNING
+    lastRun?: number
+    failed = false
+    creeps = new Set<string>()
+    waitingForCreep?: { roomName: string, type: string }
     /** 记录进程的时间花销 */
     #cpuCost: number
 
     constructor(
         pid: ProcId, 
         description: string, 
-        descriptor: AtomicFuncDescriptor
+        descriptor: AtomicFuncDescriptor,
+        readonly roomName?: string
     ) {
         this.pid = pid
         this.description = description
@@ -223,6 +228,51 @@ class ProcessModule {
     #processIdSleepQueue: ProcId[] = []
     /** 映射进程 Id 到进程实体 */
     #procDict: {[ id: ProcId ]: Process} = {}
+    #issuingRoom?: string
+    #creepOwners = new Map<string, ProcId>()
+
+    inRoom(roomName: string, issue: () => void) {
+        const previousRoom = this.#issuingRoom
+        this.#issuingRoom = roomName
+        try {
+            issue()
+        } finally {
+            this.#issuingRoom = previousRoom
+        }
+    }
+
+    trackCreep(roomName: string, type: string, name?: string) {
+        const proc = this.#procDict[this.#currentProcId]
+        if ( !proc ) return
+        if ( !name ) {
+            proc.waitingForCreep = { roomName, type }
+            return
+        }
+        this.untrackCreep(name)
+        this.#creepOwners.set(name, proc.pid)
+        proc.creeps.add(name)
+    }
+
+    untrackCreep(name: string) {
+        const owner = this.#creepOwners.get(name)
+        if ( owner === undefined ) return
+        this.#procDict[owner]?.creeps.delete(name)
+        this.#creepOwners.delete(name)
+    }
+
+    inspectRooms() {
+        return Object.values(this.#procDict).filter(proc => proc.roomName).map(proc => ({
+            pid: proc.pid,
+            roomName: proc.roomName,
+            description: proc.description,
+            state: proc.state,
+            lastRun: proc.lastRun,
+            failed: proc.failed,
+            cpu: proc.getCpuCost(),
+            creeps: [...proc.creeps],
+            waitingForCreep: proc.waitingForCreep && { ...proc.waitingForCreep }
+        }))
+    }
     /** 断言进程 Id 存在, 用于检查 */
     #assertExistProcId(id: ProcId, task: string) {
         assertWithMsg( id in this.#procDict, `在 ${task} 中, 检查进程 Id ${id} 不存在` )
@@ -347,6 +397,7 @@ class ProcessModule {
         }
         
         // 从映射中删去实体
+        for ( const name of proc.creeps ) this.#creepOwners.delete(name)
         delete this.#procDict[id]
         // 归还进程 Id
         this.#idLinkList.push(id)
@@ -359,9 +410,9 @@ class ProcessModule {
      * @param sleep 进程初始是否是休眠态, 还是就绪态
      * @returns 进程 Id
      */
-    createProc(descriptor: AtomicFuncDescriptor, description: string, sleep: boolean = false): ProcId {
+    createProc(descriptor: AtomicFuncDescriptor, description: string, sleep: boolean = false, roomName = this.#issuingRoom ?? this.#procDict[this.#currentProcId]?.roomName): ProcId {
         const id = this.#getProcId()
-        const proc = new Process(id, description, descriptor)
+        const proc = new Process(id, description, descriptor, roomName)
 
         // 将进程注册到映射表中
         this.#procDict[id] = proc
@@ -460,6 +511,9 @@ class ProcessModule {
             // 修改状态
             this.#currentProcId = id
             proc.state = PROCESS_STATE_RUNNING
+            proc.lastRun = Game.time
+            proc.failed = false
+            proc.waitingForCreep = undefined
 
             const startCpuTime = Game.cpu.getUsed()
 
@@ -555,6 +609,7 @@ class ProcessModule {
                         this.#stuckProc(id)
                         break
                     } else if (Array.isArray(returnCode) && returnCode[0] === this.STOP_ERR) {
+                        proc.failed = true
                         // 错误, 资源的释放应当在进程内部完成
                         // 在下一 tick 重启运行该进程
                         proc.state = PROCESS_STATE_READY
@@ -578,6 +633,7 @@ class ProcessModule {
                         processIdReadyQueue.push(id)
                         break
                     } else {
+                        proc.failed = true
                         log(LOG_ERR, `运行进程 ${proc} [${proc.pc}] 时, 竟然无返回! 当作 OK_STOP_CURRENT`)
                         stackLog(`运行进程 ${proc} [${proc.pc}] 时, 竟然无返回! 当作 OK_STOP_CURRENT`)
                         // 主动停止, 仍然从本条原子函数开始
@@ -1220,24 +1276,31 @@ class Timer {
         // 检验为本 tick 第一次调用
         assertWithMsg(this.#lastTick === -1 || this.#lastTick !== Game.time, `定时器在 ${Game.time} 被重复调用 tick 函数`)
 
-        if ( !(Game.time in this.#tasks) ) return OK_STOP_CURRENT
-        log(LOG_INFO, `⏲️ 定时器内函数数量为 ${this.#tasks[Game.time].length} ...`)
-        for ( const task of this.#tasks[Game.time] ) {
-            const { func, params, description, period } = task
-            const startCpuTime = Game.cpu.getUsed()
-            let ret: unknown
-            try {
-                ret = func.apply(undefined, params)
-            } catch (error) {
-                log(LOG_ERR, `定时任务 [${description}] 执行失败: ${error instanceof Error ? error.stack : error}`)
+        const due = Game.time === this.#lastTick + 1
+            ? [Game.time]
+            : Object.keys(this.#tasks).map(Number).filter(tick => tick <= Game.time).sort((a, b) => a - b)
+        for ( const tick of due ) {
+            const tasks = this.#tasks[tick]
+            if ( !tasks ) continue
+            log(LOG_INFO, `⏲️ 定时器内函数数量为 ${tasks.length} ...`)
+            for ( const task of tasks ) {
+                if ( task.cpuCost !== null ) continue
+                const { func, params, description, period } = task
+                const startCpuTime = Game.cpu.getUsed()
+                task.cpuCost = 0
+                let ret: unknown
+                try {
+                    ret = func.apply(undefined, params)
+                } catch (error) {
+                    log(LOG_ERR, `定时任务 [${description}] 执行失败: ${error instanceof Error ? error.stack : error}`)
+                }
+                task.cpuCost = Game.cpu.getUsed() - startCpuTime
+                log(LOG_PROFILE, `⏲️ 定时器内任务 [${description}] 消耗 ${task.cpuCost.toFixed(2)}`)
+                if ( ret !== this.STOP && typeof period === "number" && period > 0 )
+                    this.add(Game.time + period, func, params, description, period)
             }
-            task.cpuCost = Game.cpu.getUsed() - startCpuTime
-            log(LOG_PROFILE, `⏲️ 定时器内任务 [${description}] 消耗 ${task.cpuCost.toFixed(2)}`)
-            // 周期任务 (再次加入到定时器队列)
-            if ( ret !== this.STOP && typeof period === "number" && period > 0 )
-                this.add(Game.time + period, func, params, description, period)
+            delete this.#tasks[tick]
         }
-        delete this.#tasks[Game.time]
 
         this.#lastTick = Game.time
         

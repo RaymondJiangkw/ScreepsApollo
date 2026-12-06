@@ -122,6 +122,20 @@ class CreepModule {
         const signalId = this.#getRepo(type, roomName).signalId
         return (A.proc as any).signalDict[signalId].stuckList.length
     }
+
+    inspectRoom(roomName: string) {
+        return Object.entries(this.#repo).flatMap(([type, rooms]) => {
+            const pool = rooms[roomName]
+            if ( !pool ) return []
+            return [{
+                type,
+                ready: pool.ready.filter(name => Game.creeps[name]?.ticksToLive > this.MINIMUM_TICKS_TO_LIVE).length,
+                busy: pool.busy.filter(name => !!Game.creeps[name]).length,
+                pending: pool.spawning,
+                waiting: this.#getWaiting(type, roomName)
+            }]
+        })
+    }
     /**
      * 申请特定型号的 Creep
      * 
@@ -155,12 +169,14 @@ class CreepModule {
                 assertWithMsg( A.proc.signal.Swait({ signalId: repo.signalId, lowerbound: 1, request: 1 }) === OK, `申请 模块型号 '${type}', 管辖房间 '${roomName}' 的 Creep 时, 管理闲置数量的信号量数值与闲置数量不匹配` )
                 _.remove( repo.ready, v => v === name )
                 repo.busy.push(name)
+                A.proc.trackCreep(roomName, type, name)
             }
             callback(name)
             return OK
         } else {
             if ( dryRun ) return OK
             const ret = A.proc.signal.Swait({ signalId: repo.signalId, lowerbound: 1, request: 1 })
+            if ( ret !== OK ) A.proc.trackCreep(roomName, type)
             // 请求时判定: 是否需要生产新的 Creep
             this.#replenish(type, roomName, workPos)
             return ret
@@ -181,6 +197,7 @@ class CreepModule {
 
         // 从忙碌队列中删去
         _.pull(repo.busy, name)
+        A.proc.untrackCreep(name)
         repo.spawning += 1
         let addedBack = false
         // 移动 creep 到空闲位置
@@ -307,6 +324,7 @@ class CreepModule {
      * 注意: 注销时, 并不考虑再次 Spawn 以弥补空位的问题
      */
     cancel(name: string) {
+        A.proc.untrackCreep(name)
         log(LOG_DEBUG, `正在注销 Creep [${name}] ...`)
         /** 可能出现同一个 Creep 被两次 Cancel 的情况, 即周期性检查取消发生在前, 具体进程取消在后 */
         if ( !(name in Memory.creeps) ) {
@@ -544,7 +562,7 @@ class CreepSpawnModule {
             const remainingOrderAmount = this.#calRequestAmount(roomName)
             return remainingOrderAmount > 0? A.proc.OK_STOP_CURRENT : A.proc.STOP_SLEEP
         }
-        const pid = A.proc.createProc([ roomSpawnProc ], `${roomName} => Spawn`)
+        const pid = A.proc.createProc([ roomSpawnProc ], `${roomName} => Spawn`, false, roomName)
         A.proc.trigger('watch', () => {
             if ( !(roomName in Game.rooms) || !Game.rooms[roomName].controller.my ) return false
             const remainingOrderAmount = this.#calRequestAmount(roomName)

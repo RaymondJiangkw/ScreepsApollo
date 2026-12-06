@@ -1,0 +1,242 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const ts = require('typescript')
+const lodash = require('lodash')
+const C = require('@screeps/common/lib/constants')
+
+const sourceRoot = path.resolve(__dirname, '../../src')
+const scripts = new Map()
+
+function scriptFor(file) {
+    if (!scripts.has(file)) {
+        const source = fs.readFileSync(file, 'utf8')
+        const { outputText } = ts.transpileModule(source, {
+            fileName: file,
+            compilerOptions: { target: ts.ScriptTarget.ES2017, module: ts.ModuleKind.CommonJS }
+        })
+        scripts.set(file, new vm.Script(`(function (require, exports) {\n${outputText}\n})`, { filename: file }))
+    }
+    return scripts.get(file)
+}
+
+class Store {
+    #capacity
+
+    constructor(contents, capacity) {
+        this.#capacity = capacity
+        Object.assign(this, contents)
+    }
+
+    getUsedCapacity(resource) {
+        if (resource) return this[resource] ?? 0
+        return Object.values(this).reduce((total, amount) => total + amount, 0)
+    }
+
+    getFreeCapacity() {
+        return this.#capacity - this.getUsedCapacity()
+    }
+
+    change(resource, amount) {
+        this[resource] = this.getUsedCapacity(resource) + amount
+        assert(this[resource] >= 0)
+        assert(this.getFreeCapacity() >= 0)
+    }
+}
+
+function createWorld() {
+    const objects = new Map()
+    const queues = new Map()
+    const attempts = []
+    const shipments = []
+    const marketQueries = []
+    const logs = []
+    const Memory = { logLevel: 1, creeps: {}, rooms: {} }
+    const Game = {
+        time: 100,
+        cpu: { getUsed: () => 0 },
+        rooms: {},
+        creeps: {},
+        getObjectById: id => objects.get(id) ?? null,
+        map: {
+            getRoomLinearDistance(from, to) {
+                const x = name => Number(name.match(/\d+/)[0])
+                return Math.abs(x(from) - x(to))
+            }
+        },
+        market: {
+            credits: 100000,
+            orders: {},
+            incomingTransactions: [],
+            outgoingTransactions: [],
+            getHistory: () => [],
+            getAllOrders(query) {
+                marketQueries.push(query)
+                return []
+            },
+            calcTransactionCost(amount, from, to) {
+                const distance = Game.map.getRoomLinearDistance(from, to)
+                return Math.ceil(amount * (1 - Math.exp(-distance / 30)))
+            }
+        }
+    }
+
+    class StructureTerminal {
+        my = true
+        active = true
+        cooldownUntil = 0
+        result = C.OK
+        effects = []
+
+        constructor(room, contents, capacity) {
+            this.id = `${room.name}:terminal`
+            this.room = room
+            this.pos = { x: 11, y: 12, roomName: room.name }
+            this.store = new Store(contents, capacity)
+        }
+
+        get cooldown() {
+            return Math.max(0, this.cooldownUntil - Game.time)
+        }
+
+        isActive() {
+            return this.active
+        }
+
+        send(resource, amount, destination, description) {
+            const intent = { from: this.room.name, to: destination, resource, amount, description, time: Game.time }
+            attempts.push(intent)
+            if (this.result !== C.OK) return this.result
+            shipments.push(intent)
+            return C.OK
+        }
+    }
+
+    class RoomPosition {
+        constructor(x, y, roomName) {
+            Object.assign(this, { x, y, roomName })
+        }
+    }
+
+    const sandbox = {
+        ...C, Game, Memory, RoomPosition, StructureTerminal, _: lodash,
+        console: { log: (...args) => logs.push(args.join(' ')) }
+    }
+    for (const name of ['StructureExtension', 'StructureLink', 'StructureSpawn', 'StructureTower',
+        'StructureLab', 'StructurePowerSpawn', 'StructureNuker']) {
+        sandbox[name] = class {}
+    }
+    sandbox.global = sandbox
+    const context = vm.createContext(sandbox)
+    const modules = new Map()
+
+    function load(name, from = sourceRoot) {
+        const relative = name.startsWith('@/') ? name.slice(2) : name
+        const dir = name.startsWith('.') ? from : sourceRoot
+        const file = path.resolve(dir, `${relative}.ts`)
+        if (!modules.has(file)) {
+            const exports = {}
+            modules.set(file, exports)
+            scriptFor(file).runInContext(context)(dependency => load(dependency, path.dirname(file)), exports)
+        }
+        return modules.get(file)
+    }
+
+    const stub = (name, exports) => modules.set(path.join(sourceRoot, `${name}.ts`), exports)
+    stub('modules/errorMapper', { sourceMappedStackTrace: error => error.stack })
+    const { Apollo } = load('framework/apollo')
+    stub('modules/creep', {
+        creepModule: { design() {}, acquire: () => Apollo.proc.STOP_SLEEP }
+    })
+    stub('modules/plan', {
+        planModule: {
+            exist: () => C.OK,
+            existNum: () => 1,
+            isExisted: roomName => Game.rooms[roomName]?.layoutReady ?? false,
+            plan: roomName => ({ leftTops: [new RoomPosition(10, 10, roomName)] })
+        }
+    })
+    load('versions/beta/config.production').registerProduction()
+    const { allocation } = load('versions/beta/config.allocation')
+    const { transferModule } = load('modules/transfer')
+    const { marketModule } = load('versions/beta/modules/market')
+    const { allocationModule } = load('versions/beta/modules/allocation')
+    const { issueCentralTransfer } = load('versions/beta/modules/centralTransfer')
+
+    function addRoom(name, options = {}) {
+        const { mineral = C.RESOURCE_HYDROGEN, terminal = {}, storage = {}, capacity = C.TERMINAL_CAPACITY } = options
+        const room = {
+            name, controller: { my: true, level: 6 }, layoutReady: true,
+            find(type) {
+                assert.equal(type, C.FIND_MINERALS)
+                return [{ mineralType: mineral }]
+            },
+            // Bind the real transport queue in the fixture. Creeps are completed explicitly by the test.
+            lookForAt: () => []
+        }
+        room.storage = {
+            id: `${name}:storage`, pos: { x: 11, y: 11, roomName: name },
+            store: new Store(storage, C.STORAGE_CAPACITY)
+        }
+        room.terminal = new StructureTerminal(room, terminal, capacity)
+        Game.rooms[name] = room
+        const queue = transferModule.createTakeOver()
+        queues.set(name, queue.queue)
+        for (const building of [room.storage, room.terminal]) {
+            objects.set(building.id, building)
+            Apollo.res.register(building)
+            transferModule.bindTakeOver(queue.queueId, 'all', building.id)
+        }
+        return room
+    }
+
+    function register(room, { unload = false } = {}) {
+        if (unload) issueCentralTransfer(room.name)
+        allocationModule.register(room)
+        allocationModule.issue()
+        marketModule.issue(room.name)
+    }
+
+    function completeLocalMove(task) {
+        const queue = queues.get(task.fromPos.roomName)
+        const index = queue.indexOf(task)
+        assert(index >= 0, 'local transfer must still be queued')
+        queue.splice(index, 1)
+        for (const { resourceType, amount } of task.content) {
+            objects.get(task.fromId).store.change(resourceType, -amount)
+            objects.get(task.toId).store.change(resourceType, amount)
+            Apollo.res.signal(task.fromId, Apollo.res.CAPACITY, amount)
+            Apollo.res.signal(task.toId, resourceType, amount)
+        }
+        task.callback?.()
+    }
+
+    function deliver(intent, { amount = intent.amount, history = 'both' } = {}) {
+        const source = Game.rooms[intent.from].terminal
+        const target = Game.rooms[intent.to].terminal
+        let fee = Game.market.calcTransactionCost(amount, intent.from, intent.to)
+        const operated = source.effects.find(effect => effect.effect === C.PWR_OPERATE_TERMINAL && effect.ticksRemaining > 0)
+        if (operated) fee = Math.ceil(fee * C.POWER_INFO[C.PWR_OPERATE_TERMINAL].effect[operated.level - 1])
+        source.store.change(intent.resource, -amount)
+        source.store.change(C.RESOURCE_ENERGY, -fee)
+        target.store.change(intent.resource, amount)
+        source.cooldownUntil = intent.time + C.TERMINAL_COOLDOWN
+        const receipt = { ...intent, amount, resourceType: intent.resource }
+        if (history === 'both' || history === 'outgoing') Game.market.outgoingTransactions.unshift(receipt)
+        if (history === 'both' || history === 'incoming') Game.market.incomingTransactions.unshift(receipt)
+        return fee
+    }
+
+    return {
+        addRoom, register, completeLocalMove, deliver, Game, Memory, Apollo, allocation,
+        marketModule, attempts, shipments, marketQueries, queues, logs,
+        available: (building, resource) => Apollo.res.query(building.id, resource),
+        tick(time = Game.time + 1) {
+            Game.time = time
+            Apollo.proc.tick()
+        }
+    }
+}
+
+module.exports = { createWorld, C }

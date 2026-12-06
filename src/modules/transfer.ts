@@ -349,7 +349,7 @@ class TransferModule {
                         setCurrentTransferTack( null )
                         return [ A.proc.OK_STOP_CUSTOM, 'start' ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
                     }]
-                ], `${roomName} => Transfer ${idx}`)
+                ], `${roomName} => Transfer ${idx}`, false, roomName)
             })(workerName, () => currentTransferTask, v => currentTransferTask = v, targetDict)
         }
     }
@@ -655,7 +655,7 @@ class TransferModule {
                         setCurrentTransferTack( null )
                         return [ A.proc.OK_STOP_CUSTOM, 'start' ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
                     }]
-                ], `${roomName} => Remote Transfer ${idx}`)
+                ], `${roomName} => Remote Transfer ${idx}`, false, roomName)
             })(workerName, () => currentTransferTask, v => currentTransferTask = v, targetDict)
         }
     }

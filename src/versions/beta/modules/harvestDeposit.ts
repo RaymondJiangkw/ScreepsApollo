@@ -257,7 +257,7 @@ function issueHarvestDepositProc(srcRoomName: string, tarPos: Pos, flagName: str
             }
         }, 
         ['end', () => A.proc.OK]
-    ], `${srcRoomName} => 采集 (${tarPos.x}, ${tarPos.y}) 位于 ${tarPos.roomName} 的 Deposit`)
+    ], `${srcRoomName} => 采集 (${tarPos.x}, ${tarPos.y}) 位于 ${tarPos.roomName} 的 Deposit`, false, srcRoomName)
 }
 
 export function issueHarvestDepositWatcher() {

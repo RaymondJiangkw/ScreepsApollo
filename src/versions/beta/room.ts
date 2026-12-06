@@ -3,6 +3,7 @@ import { Apollo as A } from '@/framework/apollo'
 import { creepModule as C } from '@/modules/creep'
 import { planModule as P } from '@/modules/plan'
 import { marketModule as M } from './modules/market'
+import { allocationModule } from './modules/allocation'
 import { assertWithMsg, getFileNameAndLineNumber } from '@/utils'
 import { isBelongingToQuickEnergyFilling, issueQuickEnergyFill } from './modules/quickEnergyFill'
 import { registerCustomConstructions } from './config.construction'
@@ -34,6 +35,12 @@ export function registerForRoom() {
 }
 
 export function issueForRoom(roomName: string) {
+    A.proc.inRoom(roomName, () => issueRoomProcesses(roomName))
+    allocationModule.register(Game.rooms[roomName])
+    allocationModule.issue()
+}
+
+function issueRoomProcesses(roomName: string) {
     /** @NOTICE 需要房间视野 */
     const room = Game.rooms[roomName]
 

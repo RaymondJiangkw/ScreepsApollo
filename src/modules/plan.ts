@@ -1010,7 +1010,7 @@ class PlanModule {
                 })
                 return A.proc.STOP_SLEEP
             }
-        ], `清理 ${roomName} 被摧毁的建筑`, true)
+        ], `清理 ${roomName} 被摧毁的建筑`, true, roomName)
 
         A.proc.trigger('watch', () => {
             if ( !(roomName in Game.rooms) ) return false

@@ -14,6 +14,7 @@ import { planModule as P } from '@/modules/plan'
 import { getTransferUnit, transferModule as T } from "@/modules/transfer"
 import { assertWithMsg, getFileNameAndLineNumber, log, LOG_DEBUG, LOG_ERR, stackLog } from "@/utils"
 import { getCentralTransferUnit } from './centralTransfer'
+import { allocation } from '../config.allocation'
 import { getStorageMinMaintainAmount, getTerminalBuyInfo, getTerminalMaintainAmount, getTerminalMaintainFromStorageList, getTerminalMaxMaintainAmount, getTerminalMinMaintainAmount, getTerminalSellList } from '../config.production'
 
 /** 因为不同 Terminal 可能同时执行, 然后 Credits 没有更新, 所以限制同一 tick, 只有一个 order 执行 */
@@ -312,12 +313,80 @@ class TerminalStatusDescriptor {
 class MarketModule {
     public tracker: PriceHistoryTracker
     #commonStatus: MarketCommonDescriptor
+    #terminalUsedAt = new Map<string, number>()
+    #unreachableUntil = new Map<string, number>()
     #repo: {
         [roomName: string]: {
             terminalStatus: TerminalStatusDescriptor
             resourceStatus: MarketRoomDescriptor
+            mineralType: MineralConstant
             readySignal: string
+            filling: Partial<Record<ResourceConstant, { storage: Id<StructureStorage>, terminal: Id<StructureTerminal>, target: number }>>
         }
+    }
+    inspectRoom(roomName: string) {
+        const { buy = {}, sell = {} } = this.#repo[roomName]?.resourceStatus.getDescription() ?? {}
+        const orders = Object.values(Game.market.orders).filter(order => order.active && order.roomName === roomName)
+        return {
+            buy: { ...buy },
+            sell: { ...sell },
+            buyOrders: orders.filter(order => order.type === ORDER_BUY).length,
+            sellOrders: orders.filter(order => order.type === ORDER_SELL).length,
+            incoming: Game.market.incomingTransactions.find(transaction => transaction.to === roomName),
+            outgoing: Game.market.outgoingTransactions.find(transaction => transaction.from === roomName)
+        }
+    }
+    #activeRoom(roomName: string) {
+        const room = Game.rooms[roomName]
+        return room?.controller?.my && room.terminal?.my && room.terminal.isActive() ? room : undefined
+    }
+    #hasMineralProducer(resource: ResourceConstant, to: string) {
+        for ( const roomName in this.#repo ) {
+            if ( roomName === to || this.#repo[roomName].mineralType !== resource ) continue
+            if ( (this.#unreachableUntil.get(`${roomName}:${to}`) ?? 0) > Game.time ) continue
+            const terminal = this.#activeRoom(roomName)?.terminal
+            if ( !terminal ) continue
+            const fee = Game.market.calcTransactionCost(TERMINAL_MIN_SEND, roomName, to)
+            if ( A.res.query(terminal.id, RESOURCE_ENERGY) < allocation.energy.sendAbove + fee ) continue
+            if ( A.res.query(terminal.id, resource) + this.pendingTerminalFill(roomName, resource) >= TERMINAL_MIN_SEND ) return true
+        }
+        return false
+    }
+    #isAllocatedMineral(resource: string) {
+        let producer = false
+        let receiver = false
+        for ( const roomName in this.#repo ) {
+            if ( !this.#activeRoom(roomName) ) continue
+            if ( this.#repo[roomName].mineralType === resource ) producer = true
+            else receiver = true
+            if ( producer && receiver ) return true
+        }
+        return false
+    }
+    pendingTerminalFill(roomName: string, resource: ResourceConstant) {
+        const room = Game.rooms[roomName]
+        const pending = this.#repo[roomName]?.filling[resource]
+        if ( !room?.storage || !room.terminal ) return 0
+        const terminal = room.terminal
+        const stock = A.res.query(terminal.id, resource)
+        if ( pending?.storage === room.storage.id && pending.terminal === terminal.id )
+            return Math.max(0, pending.target - stock)
+        if ( pending || resource !== RESOURCE_ENERGY || !getTerminalMaintainFromStorageList().includes(resource) ) return 0
+        if ( A.res.query(room.storage.id, resource) < getStorageMinMaintainAmount(resource) ) return 0
+        if ( !P.isExisted(roomName, 'centralTransfer', 'storage') || !P.isExisted(roomName, 'centralTransfer', 'terminal') ) return 0
+        const free = A.res.query(terminal.id, A.res.CAPACITY) - getTerminalMaintainAmount('free before store')
+        return Math.max(0, Math.min(free, getTerminalMaxMaintainAmount(resource) - stock))
+    }
+    #fillTerminal(roomName: string, storage: Id<StructureStorage>, terminal: Id<StructureTerminal>, resourceType: ResourceConstant, amount: number, signalId: string) {
+        const filling = this.#repo[roomName].filling
+        const pending = { storage, terminal, target: A.res.query(terminal, resourceType) + amount }
+        filling[resourceType] = pending
+        const done = () => {
+            if ( filling[resourceType] !== pending ) return
+            delete filling[resourceType]
+            A.proc.signal.Ssignal({ signalId, request: 1 })
+        }
+        T.transfer(storage, terminal, resourceType, amount, { disallowGrouping: true, callback: done })
     }
     #issueOrderWatcher(orderId: string, reserve: boolean = true) {
         assertWithMsg( orderId in Game.market.orders, `无法找到 Order ${orderId}. Order 创建后必须在下一 tick 才开始监视` )
@@ -440,12 +509,10 @@ class MarketModule {
         }
         return amount
     }
-    #calcMaximumAmount(srcRoomName: string, tarRoomName: string, availableEnergy: number, isSendingEnergy: boolean) {
-        if ( !isSendingEnergy ) return Math.floor(availableEnergy / (1. - Math.exp(-Game.map.getRoomLinearDistance(srcRoomName, tarRoomName, true) / 30.)))
-        else {
-            const unitCost = Math.ceil(1 + (1. - Math.exp(-Game.map.getRoomLinearDistance(srcRoomName, tarRoomName, true) / 30.)))
-            return Math.floor(availableEnergy / unitCost)
-        }
+    #deal(orderId: string, amount: number, roomName: string) {
+        const result = Game.market.deal(orderId, amount, roomName)
+        if ( result === OK ) this.#terminalUsedAt.set(roomName, Game.time)
+        return result
     }
     /** 帮助手动挂单, 挂单直接存 Terminal */
     createInstantOrder(roomName: string, resourceType: ResourceConstant, amount: number, price: number) {
@@ -499,7 +566,7 @@ class MarketModule {
     /** 帮助手动成交 */
     deal(orderId: string, amount: number, roomName: string, transferToStorage: boolean = true) {
         assertWithMsg( !!Game.rooms[roomName] && !!Game.rooms[roomName].controller && Game.rooms[roomName].controller.my && !!Game.rooms[roomName].terminal, `${roomName} 房间无效!` )
-        if ( Game.rooms[roomName].terminal.cooldown > 0 ) return `Terminal 仍在冷却`
+        if ( Game.rooms[roomName].terminal.cooldown > 0 || this.#terminalUsedAt.get(roomName) === Game.time ) return `Terminal 仍在冷却`
         const order = Game.market.getOrderById(orderId)
         if ( !order ) return `无法找到订单!`
         if ( order.amount < amount ) return `无法成交! 最多成交 ${order.amount} 这么多!`
@@ -511,7 +578,7 @@ class MarketModule {
             if ( available < amount ) return `无法成交! 最多成交 ${available} 这么多!`
             assertWithMsg( A.res.request({ id: Game.rooms[roomName].terminal.id, resourceType: RESOURCE_ENERGY, amount: energyCost }) === A.proc.OK, getFileNameAndLineNumber() )
             assertWithMsg( A.res.request({ id: Game.rooms[roomName].terminal.id, resourceType: order.resourceType as ResourceConstant, amount: amount }) === A.proc.OK, getFileNameAndLineNumber() )
-            assertWithMsg( Game.market.deal(orderId, amount, roomName) === OK, getFileNameAndLineNumber() )
+            assertWithMsg( this.#deal(orderId, amount, roomName) === OK, getFileNameAndLineNumber() )
             A.timer.add(Game.time + 1, (idTerminal, idStorage, orderId, resourceType, energyCost, executionAmount, roomName) => {
                 if ( !Game.getObjectById(idTerminal) || !Game.getObjectById(idStorage) ) return
                 const terminal = Game.getObjectById(idTerminal) as StructureTerminal
@@ -536,7 +603,7 @@ class MarketModule {
             assertWithMsg( A.res.request({ id: Game.rooms[roomName].terminal.id, resourceType: A.res.CAPACITY, amount: amount }) === A.proc.OK, getFileNameAndLineNumber() )
             if ( transferToStorage ) assertWithMsg( A.res.request({ id: Game.rooms[roomName].storage.id, resourceType: A.res.CAPACITY, amount: amount }) === A.proc.OK, getFileNameAndLineNumber() )
 
-            assertWithMsg( Game.market.deal(order.id, amount, roomName) === OK, getFileNameAndLineNumber() )
+            assertWithMsg( this.#deal(order.id, amount, roomName) === OK, getFileNameAndLineNumber() )
             
             A.timer.add(Game.time + 1, (orderId, resourceType, executionAmount, energyCost, idTerminal, idStorage, transferToStorage) => {
                 if ( !Game.getObjectById(idTerminal) || !Game.getObjectById(idStorage) ) return
@@ -584,19 +651,59 @@ class MarketModule {
         }
     }
     send(srcRoomName: string, tarRoomName: string, resourceType: ResourceConstant, amount: number) {
-        if ( !Game.rooms[srcRoomName] || !Game.rooms[srcRoomName].terminal ) return ERR_INVALID_ARGS
-        if ( !Game.rooms[tarRoomName] || !Game.rooms[tarRoomName].terminal ) return ERR_INVALID_ARGS
-        if ( Game.rooms[srcRoomName].terminal.cooldown > 0 ) return ERR_TIRED
-        if ( A.res.query(Game.rooms[srcRoomName].terminal.id, resourceType) < amount || A.res.query(Game.rooms[tarRoomName].terminal.id, A.res.CAPACITY) < amount ) return ERR_INVALID_ARGS
-        if ( this.#calcMaximumAmount(srcRoomName, tarRoomName, A.res.query(Game.rooms[srcRoomName].terminal.id, RESOURCE_ENERGY), resourceType === RESOURCE_ENERGY) > amount ) return ERR_INVALID_ARGS
-        assertWithMsg( A.res.request({ id: Game.rooms[srcRoomName].terminal.id, resourceType, amount }) === A.proc.OK, getFileNameAndLineNumber() )
-        assertWithMsg( A.res.request({ id: Game.rooms[tarRoomName].terminal.id, resourceType: A.res.CAPACITY, amount }) === A.proc.OK, getFileNameAndLineNumber() )
-        const retCode = Game.rooms[srcRoomName].terminal.send(resourceType, amount, tarRoomName)
-        assertWithMsg( retCode === OK, `${srcRoomName} -> ${tarRoomName}: ${amount} ${resourceType} 失败 (${retCode})` )
-        A.timer.add(Game.time + 1, (srcId, tarId, resourceType, amount) => {
-            assertWithMsg( A.res.signal(srcId, A.res.CAPACITY, amount) === A.proc.OK, getFileNameAndLineNumber() )
-            assertWithMsg( A.res.signal(tarId, resourceType, amount) === A.proc.OK, getFileNameAndLineNumber() )
-        }, [ Game.rooms[srcRoomName].terminal.id, Game.rooms[tarRoomName].terminal.id, resourceType, amount ], `更新 send ${srcRoomName} -> ${tarRoomName}: ${amount} ${resourceType}`)
+        const source = Game.rooms[srcRoomName]?.terminal
+        const target = Game.rooms[tarRoomName]?.terminal
+        if ( !source || !target || source.id === target.id || !Number.isInteger(amount) || amount < TERMINAL_MIN_SEND ) return ERR_INVALID_ARGS
+        if ( source.cooldown > 0 || this.#terminalUsedAt.get(srcRoomName) === Game.time ) return ERR_TIRED
+
+        const isEnergy = resourceType === RESOURCE_ENERGY
+        const fee = Game.market.calcTransactionCost(amount, srcRoomName, tarRoomName)
+        const energy = fee + (isEnergy ? amount : 0)
+        if ( A.res.query(source.id, RESOURCE_ENERGY) < energy || (!isEnergy && A.res.query(source.id, resourceType) < amount) ) return ERR_NOT_ENOUGH_RESOURCES
+        if ( A.res.query(target.id, A.res.CAPACITY) < amount ) return ERR_FULL
+
+        const sentAt = Game.time
+        const description = `Apollo:${sentAt}:${source.id}`
+        const result = source.send(resourceType, amount, tarRoomName, description)
+        if ( result === ERR_NO_PATH ) this.#unreachableUntil.set(`${srcRoomName}:${tarRoomName}`, Game.time + allocation.interval * 2)
+        if ( result !== OK ) return result
+        this.#unreachableUntil.delete(`${srcRoomName}:${tarRoomName}`)
+        this.#terminalUsedAt.set(srcRoomName, Game.time)
+        const reservations = [
+            { id: source.id, resourceType: RESOURCE_ENERGY as ResourceConstant, amount: energy },
+            { id: target.id, resourceType: A.res.CAPACITY, amount }
+        ]
+        if ( !isEnergy ) reservations.push({ id: source.id, resourceType, amount })
+        A.res.request(reservations)
+
+        const { id: sourceId } = source
+        const { id: targetId } = target
+        const targetIsOurs = target.my
+        const operated = source.effects?.find((effect): effect is PowerEffect =>
+            'level' in effect && effect.effect === PWR_OPERATE_TERMINAL && effect.ticksRemaining > 0)
+        const multiplier = operated ? POWER_INFO[PWR_OPERATE_TERMINAL].effect[operated.level - 1] : 1
+        A.timer.add(Game.time + 1, () => {
+            const outgoing = Game.market.outgoingTransactions
+            const incoming = targetIsOurs ? Game.market.incomingTransactions : []
+            const matches = (transaction: Transaction) => transaction.description === description
+            const receipt = outgoing.find(matches) ?? incoming.find(matches)
+            const coversSend = (history: Transaction[]) => history.length < 100 || history[history.length - 1].time < sentAt
+            if ( !receipt && !coversSend(outgoing) && (!targetIsOurs || !coversSend(incoming)) ) {
+                log(LOG_ERR, `Terminal 发货回执已超出历史范围，保留预留: ${description} => ${tarRoomName}`)
+                return
+            }
+            const delivered = receipt?.amount ?? 0
+            const spent = delivered ? Math.ceil(Game.market.calcTransactionCost(delivered, srcRoomName, tarRoomName) * multiplier) : 0
+            if ( Game.getObjectById(sourceId) ) {
+                A.res.signal(sourceId, RESOURCE_ENERGY, fee - spent + (isEnergy ? amount - delivered : 0))
+                if ( !isEnergy && delivered < amount ) A.res.signal(sourceId, resourceType, amount - delivered)
+                if ( delivered ) A.res.signal(sourceId, A.res.CAPACITY, delivered + spent)
+            }
+            if ( Game.getObjectById(targetId) ) {
+                if ( delivered < amount ) A.res.signal(targetId, A.res.CAPACITY, amount - delivered)
+                if ( delivered ) A.res.signal(targetId, resourceType, delivered)
+            }
+        }, [], `更新 send ${srcRoomName} -> ${tarRoomName}: ${amount} ${resourceType}`)
         return OK
     }
     issue(roomName: string) {
@@ -605,9 +712,8 @@ class MarketModule {
         // 运输完成后, 再继续扫单
 
         assertWithMsg( !!Game.rooms[roomName] && !!Game.rooms[roomName].controller && Game.rooms[roomName].controller.my, `无法为 ${roomName} 创建市场模块` )
-        this.#repo[roomName] = { terminalStatus: new TerminalStatusDescriptor(roomName), resourceStatus: new MarketRoomDescriptor(roomName), readySignal: A.proc.signal.createSignal(0) }
-
         const mineralType = Game.rooms[roomName].find(FIND_MINERALS)[0].mineralType
+        this.#repo[roomName] = { terminalStatus: new TerminalStatusDescriptor(roomName), resourceStatus: new MarketRoomDescriptor(roomName), mineralType, readySignal: A.proc.signal.createSignal(0), filling: {} }
 
         // 首先, 完成剩余未传输数量
         A.proc.createProc([
@@ -694,7 +800,7 @@ class MarketModule {
                     assertWithMsg( A.res.request({ id: storage.id, resourceType: resourceType, amount: capacity }) === A.proc.OK, getFileNameAndLineNumber() )
                     assertWithMsg( A.res.request({ id: terminal.id, resourceType: A.res.CAPACITY, amount: capacity }) === A.proc.OK, getFileNameAndLineNumber() )
 
-                    T.transfer(storage.id, terminal.id, resourceType, capacity, { allowLooseGrouping: true, callback: () => A.proc.signal.Ssignal({ signalId: oneTimeGeneralFilling, request: 1 }) })
+                    this.#fillTerminal(roomName, storage.id, terminal.id, resourceType, capacity, oneTimeGeneralFilling)
 
                     return [ A.proc.OK_STOP_CUSTOM, "wait" ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
                 }
@@ -709,16 +815,14 @@ class MarketModule {
             () => P.exist(roomName, 'centralTransfer', 'terminal'), 
             ['wait', () => A.proc.signal.Swait({ signalId: oneTimeMineralFilling, lowerbound: 1, request: 0 })], 
             () => {
-                const TRANSFER_UNIT = getTransferUnit(Game.rooms[roomName].controller.level)
                 const terminal = Game.rooms[roomName].terminal
                 const storage = Game.rooms[roomName].storage
                 if ( !terminal || !storage ) return [ A.proc.STOP_ERR, `无法在 ${roomName} 找到 Storage 或 Terminal` ] as [ typeof A.proc.STOP_ERR, string ]
 
                 if ( this.#getEffectiveTerminalResourceAmount(roomName, mineralType) >= getTerminalMaxMaintainAmount("mineral") || A.res.query(terminal.id, A.res.CAPACITY) <= getTerminalMaintainAmount("free before store") ) return A.proc.STOP_SLEEP
 
-                const amount = A.res.query(storage.id, mineralType)
-                if ( amount < TRANSFER_UNIT || amount < getStorageMinMaintainAmount("mineral") )
-                    return A.res.request({ id: storage.id, resourceType: mineralType, amount: { lowerbound: getStorageMinMaintainAmount("mineral"), request: 0 } })
+                const amount = A.res.query(storage.id, mineralType) - allocation.mineral.storageReserve
+                if ( amount < TERMINAL_MIN_SEND ) return A.proc.STOP_SLEEP
 
                 const capacity = Math.min(getTerminalMaxMaintainAmount("mineral") - this.#getEffectiveTerminalResourceAmount(roomName, mineralType), A.res.query(terminal.id, A.res.CAPACITY) - getTerminalMaintainAmount("free before store"), amount)
                 if ( capacity <= 0 ) return A.proc.STOP_SLEEP
@@ -726,7 +830,7 @@ class MarketModule {
                 assertWithMsg( A.proc.signal.Swait({ signalId: oneTimeMineralFilling, lowerbound: 1, request: 1 }) === A.proc.OK, getFileNameAndLineNumber() )
                 assertWithMsg( A.res.request({ id: storage.id, resourceType: mineralType, amount: capacity }) === A.proc.OK, getFileNameAndLineNumber() )
                 assertWithMsg( A.res.request({ id: terminal.id, resourceType: A.res.CAPACITY, amount: capacity }) === A.proc.OK, getFileNameAndLineNumber() )
-                T.transfer(storage.id, terminal.id, mineralType, capacity, { allowLooseGrouping: true, callback: () => A.proc.signal.Ssignal({ signalId: oneTimeMineralFilling, request: 1 }) })
+                this.#fillTerminal(roomName, storage.id, terminal.id, mineralType, capacity, oneTimeMineralFilling)
 
                 return [ A.proc.OK_STOP_CUSTOM, "wait" ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
             }
@@ -740,9 +844,15 @@ class MarketModule {
                 anyResourceNeedFill = anyResourceNeedFill || this.#getEffectiveTerminalResourceAmount(roomName, resourceType) < getTerminalMinMaintainAmount(resourceType)
                 if ( anyResourceNeedFill ) break
             }
-            anyResourceNeedFill = anyResourceNeedFill || this.#getEffectiveTerminalResourceAmount(roomName, mineralType) < getTerminalMinMaintainAmount("mineral")
             return anyResourceNeedFill
-        }, [ mineralPid, generalPid ])
+        }, [ generalPid ])
+        A.proc.trigger("watch", () => {
+            const { storage, terminal } = Game.rooms[roomName] ?? {}
+            return !!storage && !!terminal &&
+                A.res.query(terminal.id, A.res.CAPACITY) > getTerminalMaintainAmount("free before store") &&
+                this.#getEffectiveTerminalResourceAmount(roomName, mineralType) < getTerminalMinMaintainAmount("mineral") &&
+                A.res.query(storage.id, mineralType) >= allocation.mineral.storageReserve + TERMINAL_MIN_SEND
+        }, [ mineralPid ])
 
         // 最后 Terminal 扫单
         A.proc.createProc([
@@ -751,7 +861,7 @@ class MarketModule {
             () => {
                 const terminal = Game.rooms[roomName].terminal
                 if ( !terminal ) return [ A.proc.STOP_ERR, `无法在 ${roomName} 找到 Terminal` ] as [ typeof A.proc.STOP_ERR, string ]
-                if ( !!lastExecutionTick && lastExecutionTick >= Game.time ) return A.proc.OK_STOP_CURRENT
+                if ( lastExecutionTick === Game.time || this.#terminalUsedAt.get(roomName) === Game.time ) return A.proc.OK_STOP_CURRENT
                 if ( A.res.query(terminal.id, RESOURCE_ENERGY) < MIN_EXECUTION_ENERGY ) return A.res.request({ id: terminal.id, resourceType: RESOURCE_ENERGY, amount: { lowerbound: MIN_EXECUTION_ENERGY, request: 0 } })
                 if ( terminal.cooldown > 0 ) return [ A.proc.STOP_SLEEP, terminal.cooldown + 1 ] as [ typeof A.proc.STOP_SLEEP, number ]
                 
@@ -759,7 +869,7 @@ class MarketModule {
                 if ( Game.market.credits > MIN_BUYING_CREDITS ) {
                     for (const resourceType in this.#repo[roomName].resourceStatus.getDescription()["buy"]) {
                         const buyAmount = this.#repo[roomName].resourceStatus.getDescription()["buy"][resourceType]
-                        if ( buyAmount <= 0 ) continue
+                        if ( buyAmount <= 0 || this.#hasMineralProducer(resourceType as ResourceConstant, roomName) ) continue
                         const orders = Game.market.getAllOrders({type: ORDER_SELL, resourceType: resourceType as ResourceConstant}).filter(o => o.amount > 0 && _.isFinite(o.price))
                         if ( orders.length <= 0 ) continue
                         const order = _.min(orders, o => o.price)
@@ -781,7 +891,7 @@ class MarketModule {
                         // 挂单时已经 request 过
                         // assertWithMsg( A.res.request({ id: terminal.id, resourceType: A.res.CAPACITY, amount: executionAmount }) === A.proc.OK, getFileNameAndLineNumber() )
 
-                        assertWithMsg( Game.market.deal(order.id, executionAmount, roomName) === OK, getFileNameAndLineNumber() )
+                        assertWithMsg( this.#deal(order.id, executionAmount, roomName) === OK, getFileNameAndLineNumber() )
 
                         lastExecutionTick = Game.time
                         
@@ -815,7 +925,7 @@ class MarketModule {
                 // 然后卖, 腾出空间
                 for ( const resourceType in this.#repo[roomName].resourceStatus.getDescription()["sell"] ) {
                     const sellAmount = this.#repo[roomName].resourceStatus.getDescription()["sell"][resourceType]
-                    if ( sellAmount <= 0 ) continue
+                    if ( sellAmount <= 0 || this.#isAllocatedMineral(resourceType) ) continue
                     const orders = Game.market.getAllOrders({type: ORDER_BUY, resourceType: resourceType as ResourceConstant}).filter(o => o.amount > 0 && _.isFinite(o.price))
                     if ( orders.length <= 0 ) continue
                     const order = _.max(orders, o => o.price)
@@ -835,7 +945,7 @@ class MarketModule {
                     // 不重复 request, 挂单时已经 request 过
                     // assertWithMsg( A.res.request({ id: terminal.id, resourceType: resourceType as ResourceConstant, amount: executionAmount }) === A.proc.OK, getFileNameAndLineNumber() )
 
-                    assertWithMsg( Game.market.deal(order.id, executionAmount, roomName) === OK, getFileNameAndLineNumber() )
+                    assertWithMsg( this.#deal(order.id, executionAmount, roomName) === OK, getFileNameAndLineNumber() )
 
                     lastExecutionTick = Game.time
 
@@ -874,9 +984,16 @@ class MarketModule {
                 const terminal = Game.rooms[roomName].terminal
                 if ( !terminal ) return [ A.proc.STOP_ERR, `无法在 ${roomName} 找到 Storage 或 Terminal` ] as [ typeof A.proc.STOP_ERR, string ]
 
+                const sells = this.#repo[roomName].resourceStatus.getDescription().sell
+                for ( const resourceType in sells ) {
+                    if ( !this.#isAllocatedMineral(resourceType) ) continue
+                    if ( sells[resourceType] > 0 ) A.res.signal(terminal.id, resourceType as ResourceConstant, sells[resourceType])
+                    delete sells[resourceType]
+                }
                 // 检查卖出
                 for ( let resourceType of getTerminalSellList() ) {
                     if ( (resourceType as any) === 'mineral' ) resourceType = mineralType
+                    if ( this.#isAllocatedMineral(resourceType) ) continue
                     if ( A.res.query(terminal.id, resourceType) > 0 ) {
                         const amount = A.res.query(terminal.id, resourceType)
                         assertWithMsg( A.res.request({ id: terminal.id, resourceType, amount }) === A.proc.OK, getFileNameAndLineNumber() )
@@ -884,10 +1001,17 @@ class MarketModule {
                     }
                 }
 
+                // 释放可由本方产地供应的旧采购预留。
+                const buys = this.#repo[roomName].resourceStatus.getDescription().buy
+                for ( const resourceType in buys ) {
+                    if ( this.#hasMineralProducer(resourceType as ResourceConstant, roomName) ) {
+                        if ( buys[resourceType] > 0 ) A.res.signal(terminal.id, A.res.CAPACITY, buys[resourceType])
+                        delete buys[resourceType]
+                    }
+                }
                 // 检查买入
-                for ( let resourceType in getTerminalBuyInfo() ) {
-                    // 不在本房间买同样的资源
-                    if ( resourceType === mineralType ) continue
+                for ( const resourceType in getTerminalBuyInfo() ) {
+                    if ( resourceType === mineralType || this.#hasMineralProducer(resourceType as ResourceConstant, roomName) ) continue
                     if ( this.#getEffectiveTerminalResourceAmount(roomName, resourceType as ResourceConstant) < getTerminalBuyInfo()[resourceType as ResourceConstant].min && A.res.query(terminal.id, A.res.CAPACITY) > getTerminalMaintainAmount("free before store") ) {
                         const amount = Math.min(getTerminalBuyInfo()[resourceType as ResourceConstant].max - this.#getEffectiveTerminalResourceAmount(roomName, resourceType as ResourceConstant), A.res.query(terminal.id, A.res.CAPACITY) - getTerminalMaintainAmount("free before store"))
                         if ( amount <= 0 ) continue

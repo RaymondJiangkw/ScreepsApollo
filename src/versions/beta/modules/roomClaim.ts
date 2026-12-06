@@ -251,7 +251,7 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
             () => C.acquire('claimer', srcRoomName, name => claimerName = name), 
             () => gotoRoom(() => claimerName, name => claimerName = name), 
             () => claimRoom(claimerName)
-        ], `${srcRoomName} => ${tarRoomName} Claim`)
+        ], `${srcRoomName} => ${tarRoomName} Claim`, false, srcRoomName)
     }
 
     A.proc.createProc([
@@ -263,7 +263,7 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
         () => upgradeRoom(upgraderName), 
         () => isDone(upgraderName, name => upgraderName = name), 
         ['end', () => A.proc.OK]
-    ], `${srcRoomName} => ${tarRoomName} Upgrade`)
+    ], `${srcRoomName} => ${tarRoomName} Upgrade`, false, srcRoomName)
 
     A.proc.createProc([
         () => A.proc.signal.Swait({ signalId: claimDone, lowerbound: 1, request: 0 }), 
@@ -276,7 +276,7 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
         () => isDone(builderName, name => builderName = name), 
         ['register', () => registerRoom()], 
         ['end', () => A.proc.OK]
-    ], `${srcRoomName} => ${tarRoomName} Build`)
+    ], `${srcRoomName} => ${tarRoomName} Build`, false, srcRoomName)
 }
 
 export function issueClaimRoomWatcher() {

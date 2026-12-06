@@ -477,7 +477,6 @@ function issueTerminalStoreProc(roomName: string) {
         () => P.exist(roomName, 'centralTransfer', 'terminal'), 
         ['wait', () => A.proc.signal.Swait({ signalId: oneTimeTransferSignal, lowerbound: 1, request: 0 })], 
         () => {
-            const TRANSFER_UNIT = getTransferUnit(Game.rooms[roomName].controller.level)
             const terminal = Game.rooms[roomName].terminal
             const storage = Game.rooms[roomName].storage
             if ( !terminal || !storage ) return [ A.proc.STOP_ERR, `无法在 ${roomName} 找到 Storage 或 Terminal` ] as [ typeof A.proc.STOP_ERR, string ]
@@ -492,8 +491,7 @@ function issueTerminalStoreProc(roomName: string) {
                 isFinish = false
 
                 const amount = A.res.query(terminal.id, resourceType)
-                // 因为可能有多种资源, 所以无法仅根据一个 stuck
-                if ( amount < TRANSFER_UNIT ) continue
+                if ( amount <= 0 ) continue
 
                 const capacity = Math.min(getStorageMaxMaintainAmount(resourceType) - A.res.query(storage.id, resourceType), A.res.query(storage.id, A.res.CAPACITY) - getStorageMaintainAmount("free before store"), amount)
 
