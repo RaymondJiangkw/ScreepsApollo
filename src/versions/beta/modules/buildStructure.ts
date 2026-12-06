@@ -153,8 +153,10 @@ export function issueBuildProc(roomName: string) {
     };
     /** 在升级时触发 */
     (controllerLevelWatcher => A.proc.trigger('watch', () => {
+        const controller = Game.rooms[roomName]?.controller
+        if ( !controller ) return false
         controllerLevelWatcher.lastValue = controllerLevelWatcher.currentValue
-        controllerLevelWatcher.currentValue = Game.rooms[roomName].controller.level
+        controllerLevelWatcher.currentValue = controller.level
         return restart = restart || controllerLevelWatcher.lastValue !== controllerLevelWatcher.currentValue
     }, [ pid ]))(controllerLevelWatcher)
     /** 在有建筑被摧毁时触发 */

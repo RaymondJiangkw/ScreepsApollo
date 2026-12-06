@@ -38,6 +38,7 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
     let upgraderName = null
     let builderName = null
     let claimDone = A.proc.signal.createSignal(Game.rooms[tarRoomName] && Game.rooms[tarRoomName].controller && Game.rooms[tarRoomName].controller.my ? 1 : 0)
+    let claimFailed = false
     let constructionSite: {
         structureType: StructureConstant;
         pos: RoomPosition;
@@ -80,14 +81,12 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
 
         if ( !controller.my ) {
             const returnCode = creep.claimController(controller)
-            if ( returnCode === OK ) {
-                C.release(name)
-                claimerName = null
-                A.timer.add(Game.time + 1, () => A.proc.signal.Ssignal({ signalId: claimDone, request: 1 }), [], `下一 tick 通知房间 ${tarRoomName} 可以开始升级与建造`)
-            } else {
+            if ( returnCode !== OK ) {
                 log(LOG_ERR, `${tarRoomName} 无法 Claim, 返回值: ${returnCode}`)
                 C.release(name)
                 claimerName = null
+                claimFailed = true
+                A.proc.signal.destroySignal(claimDone)
                 // 清理 Flags
                 for (const flag of _.filter(Game.flags, flag => flag.pos.roomName === tarRoomName && flag.color === COLOR_PURPLE)) {
                     flag.remove()
@@ -95,11 +94,11 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
                 setIssuedFlags(_.filter(getIssuedFlags(), roomName => roomName !== tarRoomName))
                 return A.proc.OK
             }
-        } else {
-            C.release(name)
-            claimerName = null
         }
-        
+
+        C.release(name)
+        claimerName = null
+        A.timer.add(Game.time + 1, () => A.proc.signal.destroySignal(claimDone), [], `下一 tick 通知房间 ${tarRoomName} 可以开始升级与建造`)
         return A.proc.OK
     }
 
@@ -255,10 +254,9 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
         ], `${srcRoomName} => ${tarRoomName} Claim`)
     }
 
-    /** Potential Risk: 如果房间 Claim 失败, 这两个进程会永远 Stuck */
-
     A.proc.createProc([
         () => A.proc.signal.Swait({ signalId: claimDone, lowerbound: 1, request: 0 }), 
+        ['JUMP', () => claimFailed, 'end'],
         () => C.acquire('remoteWorker', srcRoomName, name => upgraderName = name), 
         () => gotoRoom(() => upgraderName, name => upgraderName = name), 
         ['gotoSource', getEnergy(() => upgraderName, name => upgraderName = name)], 
@@ -269,6 +267,7 @@ function issueClaimRoomProc(srcRoomName: string, tarRoomName: string, getIssuedF
 
     A.proc.createProc([
         () => A.proc.signal.Swait({ signalId: claimDone, lowerbound: 1, request: 0 }), 
+        ['JUMP', () => claimFailed, 'end'],
         ['getConstructionSite', () => getConstructionSite()], 
         () => C.acquire('remoteWorker', srcRoomName, name => builderName = name), 
         () => gotoRoom(() => builderName, name => builderName = name), 

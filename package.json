@@ -10,7 +10,8 @@
     "test-unit": "jest test/unit",
     "test-cover": "jest --coverage",
     "test-integration": "npm run build && jest --detectOpenHandles test/integration",
-    "test-behavior": "jest --runInBand test/behavior/"
+    "test-behavior": "jest --runInBand test/behavior/",
+    "bot-flow": "node tools/bot-flow/server.cjs"
   },
   "author": "Kevin Jiang",
   "license": "MIT",

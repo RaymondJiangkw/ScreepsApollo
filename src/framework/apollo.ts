@@ -409,8 +409,14 @@ class ProcessModule {
                 if ( watchElement.lastTick !== Game.time - 1 )
                     log(LOG_ERR, `监视器中监视项目上一次被检查时间为 ${watchElement.lastTick}, 但应当为上一个 tick ${Game.time - 1}` )
                 const lastValue = watchElement.lastValue
-                const thisValue = watchElement.func()
                 watchElement.lastTick = Game.time
+                let thisValue: boolean
+                try {
+                    thisValue = watchElement.func()
+                } catch (error) {
+                    log(LOG_ERR, `监视器执行失败: ${error instanceof Error ? error.stack : error}`)
+                    continue
+                }
                 watchElement.lastValue = thisValue
                 // log(LOG_DEBUG, `监视项目: ${lastValue}, ${thisValue}`)
                 // 由假变真
@@ -498,7 +504,7 @@ class ProcessModule {
                             /** 发送 错误 到邮箱 */
                             Game.notify(errorMessage + " " + e.stack)
                         }
-                        returnCode = this.STOP_ERR
+                        returnCode = [this.STOP_ERR, String(e)]
                     }
                     
                     if (returnCode === OK) {
@@ -1219,7 +1225,12 @@ class Timer {
         for ( const task of this.#tasks[Game.time] ) {
             const { func, params, description, period } = task
             const startCpuTime = Game.cpu.getUsed()
-            const ret = func.apply(undefined, params)
+            let ret: unknown
+            try {
+                ret = func.apply(undefined, params)
+            } catch (error) {
+                log(LOG_ERR, `定时任务 [${description}] 执行失败: ${error instanceof Error ? error.stack : error}`)
+            }
             task.cpuCost = Game.cpu.getUsed() - startCpuTime
             log(LOG_PROFILE, `⏲️ 定时器内任务 [${description}] 消耗 ${task.cpuCost.toFixed(2)}`)
             // 周期任务 (再次加入到定时器队列)

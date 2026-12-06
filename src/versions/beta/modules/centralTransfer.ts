@@ -6,7 +6,7 @@ import { Apollo as A } from "@/framework/apollo"
 import { creepModule as C } from "@/modules/creep"
 import { planModule as P } from "@/modules/plan"
 import { getTransferUnit, transferModule as T } from "@/modules/transfer"
-import { assertWithMsg, convertPosToString, getFileNameAndLineNumber, insertSortedBy, log, LOG_DEBUG } from "@/utils"
+import { assertWithMsg, convertPosToString, getFileNameAndLineNumber, insertSortedBy, log, LOG_DEBUG, LOG_ERR } from "@/utils"
 import { getStorageMaintainAmount, getStorageMaintainFromTerminalList, getStorageMaxMaintainAmount, getStorageMinMaintainAmount } from "../config.production"
 
 const unitName = 'centralTransfer'
@@ -366,7 +366,7 @@ function issueCentralTransferProc(roomName: string, leftTopPos: Pos ) {
                 T.transfer( idLink, idStorage, RESOURCE_ENERGY, amount, { callback } )
             }, [], `将资源从 Link 转移到 Storage`)
         }, 
-        send: (amount: number, target: Id<StructureLink>, sendCallback: () => void) => {
+        send: (amount: number, target: Id<StructureLink>, sendCallback: (sent: boolean) => void) => {
             const effectiveAmount = amount - Math.ceil(amount * LINK_LOSS_RATIO)
             assertWithMsg( effectiveAmount > 0, getFileNameAndLineNumber() )
             const srcLink = Game.getObjectById(idLink)
@@ -385,14 +385,20 @@ function issueCentralTransferProc(roomName: string, leftTopPos: Pos ) {
             A.res.request({ id: target, resourceType: A.res.CAPACITY_ENERGY, amount: effectiveAmount })
 
             T.transfer(idStorage, idLink, RESOURCE_ENERGY, amount, { callback: () => {
-                assertWithMsg( A.res.request({ id: idLink, resourceType: RESOURCE_ENERGY, amount }) === A.proc.OK, `centralTransfer -> L364` )
-                const retCode = Game.getObjectById(idLink).transferEnergy(Game.getObjectById(target), amount)
-                assertWithMsg( retCode === OK, `centralTransfer -> L365, ${idLink}, ${target}, ${amount}` )
+                const from = Game.getObjectById(srcLink.id)
+                const to = Game.getObjectById(target)
+                if ( !from || !to || A.res.query(from.id, RESOURCE_ENERGY) < amount || from.transferEnergy(to, amount) !== OK ) {
+                    if ( to ) A.res.signal(to.id, A.res.CAPACITY_ENERGY, effectiveAmount)
+                    log(LOG_ERR, `Link 转发失败: ${srcLink.id} => ${target} (${amount})`)
+                    sendCallback(false)
+                    return
+                }
+                A.res.request({ id: from.id, resourceType: RESOURCE_ENERGY, amount })
                 A.timer.add(Game.time + 1, () => {
-                    A.res.signal(idLink, A.res.CAPACITY_ENERGY, amount)
-                    A.res.signal(target, RESOURCE_ENERGY, effectiveAmount)
-                    sendCallback()
-                }, [], `将资源从 ${idLink} 转移到 ${target}`)
+                    if ( Game.getObjectById(from.id) ) A.res.signal(from.id, A.res.CAPACITY_ENERGY, amount)
+                    if ( Game.getObjectById(target) ) A.res.signal(target, RESOURCE_ENERGY, effectiveAmount)
+                    sendCallback(true)
+                }, [], `将资源从 ${from.id} 转移到 ${target}`)
             } })
         }
     }

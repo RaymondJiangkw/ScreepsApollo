@@ -174,7 +174,8 @@ class CreepModule {
         const creep = Game.creeps[name]
 
         assertWithMsg(creep.memory.spawnType in this.#repo, `无法找到 Creep '${name}' 的型号 '${creep.memory.spawnType}' 以归还`)
-        const repo = this.#getRepo(creep.memory.spawnType, creep.memory.spawnRoomName)
+        const { spawnType, spawnRoomName, workPos } = creep.memory
+        const repo = this.#getRepo(spawnType, spawnRoomName)
 
         assertWithMsg(_.includes(repo.busy, name), `Creep 模块型号 '${creep.memory.spawnType}' 的管辖房间 '${creep.memory.spawnRoomName}'内无法找到正在被占用的 Creep '${name}'`)
 
@@ -185,15 +186,18 @@ class CreepModule {
         // 移动 creep 到空闲位置
         A.timer.add(Game.time + 1, creepName => {
             const creep = Game.creeps[creepName]
-            if ( !creep ) return A.timer.STOP
             if ( !addedBack ) {
+                repo.spawning -= 1
+                if ( !creep ) {
+                    this.#replenish(spawnType, spawnRoomName, workPos)
+                    return A.timer.STOP
+                }
                 addedBack = true
                 repo.ready.push(name)
-                repo.spawning -= 1
                 // 更新信号量
                 A.proc.signal.Ssignal({ signalId: repo.signalId, request: 1 })
             }
-            if ( notMove ) return A.timer.STOP
+            if ( !creep || notMove ) return A.timer.STOP
             if ( _.includes(repo.busy, creep.name) ) return A.timer.STOP
             if ( creep.pos.lookFor(LOOK_STRUCTURES).filter(s => s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_ROAD).length === 0 ) return A.timer.STOP
             creep.travelTo(creep.pos, { flee: true, ignoreCreeps: false, offRoad: true, avoidStructureTypes: [ STRUCTURE_CONTAINER, STRUCTURE_ROAD ] })

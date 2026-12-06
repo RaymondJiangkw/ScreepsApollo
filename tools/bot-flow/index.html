@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Apollo · Bot 流程</title>
+    <link rel="stylesheet" href="/view.css">
+    <script src="/view.js" defer></script>
+</head>
+<body>
+    <header class="top">
+        <div class="shell top-inner">
+            <a class="brand" href="#overview"><span class="mark" aria-hidden="true"></span>Apollo<span class="brand-sub">/ SCREEPS</span></a>
+            <nav aria-label="页面导航">
+                <a href="#overview">流程总览</a>
+                <a href="#index">源码索引</a>
+            </nav>
+            <div class="sync" id="sync" role="status">正在读取源码</div>
+        </div>
+    </header>
+    <main class="shell">
+        <section class="hero" id="overview">
+            <div>
+                <p class="eyebrow">APOLLO / RUNTIME MAP</p>
+                <h1>Bot 运行流程<span aria-hidden="true">.</span></h1>
+                <p class="intro">从全局重启到房间接入，再到每个 tick 的进程调度。点开任一节点，查看调用、触发器与源码。</p>
+            </div>
+            <div id="metrics" class="metrics"></div>
+        </section>
+        <p id="warning" class="warning" role="status" hidden></p>
+        <div class="workspace">
+            <div class="canvas" aria-label="运行流程图">
+                <div class="surface-head"><h2>主流程</h2><span>静态源码分析</span></div>
+                <div id="map" class="map"><p>正在生成流程图…</p></div>
+            </div>
+            <aside class="inspector" aria-label="节点详情">
+                <div class="surface-head"><h2>节点详情</h2><span id="detail-kind"></span></div>
+                <div id="detail" class="detail"><p>选择流程节点以查看详情。</p></div>
+            </aside>
+        </div>
+        <section class="index-section" id="index">
+            <div>
+                <p class="eyebrow">SOURCE EXPLORER</p>
+                <h2>源码索引</h2>
+            </div>
+            <div class="index-controls">
+                <input type="search" id="search" aria-label="搜索名称、描述和文件" placeholder="搜索函数、进程或文件">
+                <select id="filter" aria-label="索引类型">
+                    <option value="all">全部符号</option>
+                    <option value="process">进程定义</option>
+                    <option value="event">触发器与定时器</option>
+                    <option value="module">源码文件</option>
+                </select>
+            </div>
+            <p id="result-count" class="count" aria-live="polite"></p>
+            <div id="results" class="results"></div>
+            <button type="button" class="more" id="more" hidden>显示更多</button>
+        </section>
+        <footer><span>SCREEPS APOLLO</span><span id="revision"></span></footer>
+    </main>
+    <dialog id="source-dialog">
+        <div class="surface-head"><h2 id="source-title">源码</h2><form method="dialog"><button>关闭</button></form></div>
+        <pre id="source-code" tabindex="0"></pre>
+    </dialog>
+</body>
+</html>

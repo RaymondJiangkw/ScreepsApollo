@@ -12,7 +12,7 @@ interface TransitLinkInfo {
     receivableAmount: () => number
     sendableAmount: () => number
     receive: (amount: number, callback: () => void) => void
-    send: (amount: number, target: Id<StructureLink>, callback: () => void) => void
+    send: (amount: number, target: Id<StructureLink>, callback: (sent: boolean) => void) => void
 }
 
 import { getTransferUnit, transferModule as T } from "@/modules/transfer"
@@ -33,7 +33,7 @@ export function issueLinkManage( roomName: string, senderLinkIdGetters: (() => I
     let transitLinkStatus = 'idle'
     let cleanerName = null
     A.proc.createProc([
-        () => A.proc.signal.Swait({ signalId: transitLinkInfo.existSignalId, lowerbound: 1, request: 0 }), 
+        ['start', () => A.proc.signal.Swait({ signalId: transitLinkInfo.existSignalId, lowerbound: 1, request: 0 })],
         () => {
             // 清理残留 energy
             const transitLink = Game.getObjectById(transitLinkInfo.getId())
@@ -87,6 +87,10 @@ export function issueLinkManage( roomName: string, senderLinkIdGetters: (() => I
             return A.res.request({ id: transitLink.id, resourceType: A.res.CAPACITY_ENERGY, amount: { lowerbound: LINK_CAPACITY, request: 0 } })
         }],
         ['work', () => {
+            if ( transitLinkStatus === 'recover' ) {
+                transitLinkStatus = 'idle'
+                return [ A.proc.OK_STOP_CUSTOM, 'start' ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
+            }
             const transitLink = Game.getObjectById(transitLinkInfo.getId())
             if ( !transitLink ) return [ A.proc.STOP_ERR, `TransitLink 无法找到!` ] as [ typeof A.proc.STOP_ERR, string ]
             // console.log(transitLink, transitLinkStatus)
@@ -104,7 +108,7 @@ export function issueLinkManage( roomName: string, senderLinkIdGetters: (() => I
                     // transferEnergy 时, 根据发送量判定接收方是否有足够容量
                     const sendAmount = Math.min(receivableAmount, sendableAmount)
                     transitLinkStatus = 'busy'
-                    transitLinkInfo.send(sendAmount, receiverLink.id, () => transitLinkStatus = 'idle')
+                    transitLinkInfo.send(sendAmount, receiverLink.id, sent => transitLinkStatus = sent ? 'idle' : 'recover')
                     return A.proc.OK_STOP_CURRENT
                 }
             }
