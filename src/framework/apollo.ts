@@ -298,6 +298,10 @@ class ProcessModule {
         this.#wakeUpProc(id)
     }
 
+    wakeSleeping(id: ProcId) {
+        if ( this.#procDict[id]?.state === PROCESS_STATE_SLEEP ) this.#wakeUpProc(id)
+    }
+
     /**
      * 将进程从阻塞态唤醒到就绪态
      * 
@@ -774,6 +778,20 @@ class ProcessModule {
         return this.OK
     }
 
+    waitForSignalIncrease(signalId: string, wakeAt?: number) {
+        const signal = this.signalDict[signalId]
+        const result = this.#signalSwait({ signalId, lowerbound: signal.value + 1, request: 0 })
+        if ( result !== OK && wakeAt !== undefined ) {
+            const waiter = signal.stuckList[signal.stuckList.length - 1]
+            Apollo.timer.add(wakeAt, () => {
+                if ( !signal.stuckList.includes(waiter) ) return
+                _.pull(signal.stuckList, waiter)
+                this.#wakeUpProc(waiter[0])
+            }, [], `信号等待到期`)
+        }
+        return result
+    }
+
     #signalSsignal(...signals: {signalId: string, request: number}[]): StuckableAtomicFuncReturnCode {
         // 在激活信号集时, 其实并不需要确定触发的进程 Id
         // const pid = this.#currentProcId
@@ -830,6 +848,7 @@ class ProcessModule {
             ((func, procDict, that, wakeUpProc) => arg1[arg2] = function (...args) {
                 const returnValue = func.call(this, ...args)
                 const wakeUpPidList = arg3(returnValue, this, ...args)
+                if ( !wakeUpPidList?.length ) return returnValue
 
                 Apollo.timer.add(Game.time + 1, (wakeUpPidList, procDict, that, wakeUpProc) => {
                     for ( const pid of wakeUpPidList ) {
@@ -1025,6 +1044,18 @@ class ResourceModule {
     CAPACITY_MINERAL: typeof CAPACITY_MINERAL = CAPACITY_MINERAL
     /** 映射建筑 Id 到建筑资源管理 */
     #structureDict: {[id: Id<StorableStructure>]: StructureResourceManager} = {}
+    #storeChanges = new Map<string, string>()
+
+    /** @atom 等待本房间 Storage 或 Terminal 的下一次资源入账，或等到指定 tick。 */
+    waitForStoreIncrease(roomName: string, resourceType: ResourceType, wakeAt?: number) {
+        const key = `${roomName}:${resourceType}`
+        let signalId = this.#storeChanges.get(key)
+        if ( !signalId ) {
+            signalId = Apollo.proc.signal.createSignal(0)
+            this.#storeChanges.set(key, signalId)
+        }
+        return Apollo.proc.waitForSignalIncrease(signalId, wakeAt)
+    }
     /** 根据建筑 Id 获得建筑资源管理 -- Lazy 注册 */
     #getStructureResourceManager(id: Id<StorableStructure>) {
         if (id in this.#structureDict)
@@ -1103,7 +1134,15 @@ class ResourceModule {
         }
         
         // else stackLog(`${Game.time}: ${Game.getObjectById(target)} 获得 ${amount} ${resourceType}, 应有 ${Apollo.proc.signal.getValue(signalId) + amount}, 实际上有 ${oldAmount}`)
-        return Apollo.proc.signal.Ssignal({ signalId, request: amount })
+        const result = Apollo.proc.signal.Ssignal({ signalId, request: amount })
+        if ( amount > 0 && this.#storeChanges.size ) {
+            const room = Game.rooms[Game.getObjectById(target)?.pos?.roomName]
+            if ( room?.storage?.id === target || room?.terminal?.id === target ) {
+                const change = this.#storeChanges.get(`${room.name}:${resourceType}`)
+                if ( change ) Apollo.proc.signal.Ssignal({ signalId: change, request: 1 })
+            }
+        }
+        return result
     }
     /**
      * 查询资源预期状况

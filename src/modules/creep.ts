@@ -136,6 +136,32 @@ class CreepModule {
             }]
         })
     }
+
+    /** 从本房间的空闲池借用满足条件的 Creep，不追加生产订单。 */
+    tryAcquire(roomName: string, matches: (creep: Creep) => boolean, near: RoomPosition): string | undefined {
+        let selected: { name: string, type: string, distance: number }
+        for ( const [type, rooms] of Object.entries(this.#repo) ) {
+            const pool = rooms[roomName]
+            if ( !pool || !(A.proc.signal.getValue(pool.signalId) > 0) ) continue
+            for ( const name of pool.ready ) {
+                const creep = Game.creeps[name]
+                if ( !creep || creep.pos.roomName !== roomName || creep.ticksToLive <= this.MINIMUM_TICKS_TO_LIVE || !matches(creep) ) continue
+                const distance = creep.pos.getRangeTo(near)
+                if ( !selected || distance < selected.distance ) selected = { name, type, distance }
+            }
+        }
+        if ( selected && this.#takeReady(selected.type, roomName, selected.name) === OK ) return selected.name
+    }
+
+    #takeReady(type: string, roomName: string, name: string) {
+        const repo = this.#getRepo(type, roomName)
+        const result = A.proc.signal.Swait({ signalId: repo.signalId, lowerbound: 1, request: 1 })
+        if ( result !== OK ) return result
+        _.pull(repo.ready, name)
+        repo.busy.push(name)
+        A.proc.trackCreep(roomName, type, name)
+        return OK
+    }
     /**
      * 申请特定型号的 Creep
      * 
@@ -166,10 +192,8 @@ class CreepModule {
             const name = _.sortBy( _.filter(repo.ready, creepName => Game.creeps[creepName] && Game.creeps[creepName].ticksToLive > this.MINIMUM_TICKS_TO_LIVE), creepName => Game.creeps[creepName].pos.roomName !== roomName? Infinity : ( workPos? Game.creeps[creepName].pos.getRangeTo(workPos) : 0 ) )[0]
             assertWithMsg( typeof name === "string", `${roomName} => ${type} 匹配到的 creep 无效! 所有可用 creeps: ${JSON.stringify(repo.ready)}` )
             if ( !dryRun ) {
-                assertWithMsg( A.proc.signal.Swait({ signalId: repo.signalId, lowerbound: 1, request: 1 }) === OK, `申请 模块型号 '${type}', 管辖房间 '${roomName}' 的 Creep 时, 管理闲置数量的信号量数值与闲置数量不匹配` )
-                _.remove( repo.ready, v => v === name )
-                repo.busy.push(name)
-                A.proc.trackCreep(roomName, type, name)
+                const result = this.#takeReady(type, roomName, name)
+                if ( result !== OK ) return result
             }
             callback(name)
             return OK
@@ -512,6 +536,7 @@ class CreepSpawnModule {
             if ( !(roomName in this.#repo) ) return A.proc.STOP_SLEEP
             // 每 tick 只检查一次
             const spawns = Game.rooms[roomName].find<FIND_MY_STRUCTURES, StructureSpawn>(FIND_MY_STRUCTURES, {filter: {structureType: STRUCTURE_SPAWN}})
+                .filter(spawn => spawn.isActive())
             const availableSpawns = _.filter(spawns, s => !s.spawning )
             if ( availableSpawns.length === 0 ) return A.proc.OK_STOP_CURRENT
 

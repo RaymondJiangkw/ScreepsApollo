@@ -12,7 +12,7 @@ import { Apollo as A } from "@/framework/apollo"
 import { planModule as P } from "@/modules/plan"
 import { creepModule as C } from "@/modules/creep"
 import { transferModule as T } from '@/modules/transfer'
-import { assertWithMsg, calcBodyEffectiveness, calcTowerAttackHits, findDistanceTo, getFileNameAndLineNumber } from "@/utils"
+import { assertWithMsg, calcBodyEffectiveness, calcTowerAttackHits, getFileNameAndLineNumber } from "@/utils"
 import { getStructureMemory } from "@/modules/structureMemory"
 
 export function registerDefendRoom() {
@@ -42,43 +42,123 @@ function isDefenseNecessary(roomName: string) {
     return creeps.length > 0 && minimumEffectiveHitsPerTick <= maximumEffectiveHealPerTick
 }
 
+function roomTowers(room: Room) {
+    return room.find<FIND_MY_STRUCTURES, StructureTower>(FIND_MY_STRUCTURES, { filter: { structureType: STRUCTURE_TOWER } })
+}
+
+function towerDamage(tower: StructureTower, target: Creep) {
+    let damage = calcTowerAttackHits(tower.pos.getRangeTo(target))
+    for ( const effect of tower.effects ?? [] ) {
+        if ( effect.ticksRemaining > 0 && (effect.effect === PWR_OPERATE_TOWER || effect.effect === PWR_DISRUPT_TOWER) )
+            damage *= POWER_INFO[effect.effect].effect[effect.level - 1]
+    }
+    return Math.floor(damage)
+}
+
+function hostileHealing(target: Creep, hostiles: Creep[]) {
+    return _.sum(hostiles, healer => {
+        const range = healer.pos.getRangeTo(target)
+        if ( range > 3 ) return 0
+        return range <= 1 ? calcBodyEffectiveness(healer.body, HEAL, 'heal', HEAL_POWER) :
+            calcBodyEffectiveness(healer.body, HEAL, 'rangedHeal', RANGED_HEAL_POWER)
+    })
+}
+
+function towerTarget(towers: StructureTower[], hostiles: Creep[]) {
+    if ( !towers.length ) return
+    const nearest = (creeps: Creep[]) => creeps.length ? _.min(creeps, creep => towers[0].pos.getRangeTo(creep)) : undefined
+    const healer = nearest(hostiles.filter(creep => creep.getActiveBodyparts(HEAL) > 0))
+    if ( healer && _.sum(towers, tower => towerDamage(tower, healer)) > hostileHealing(healer, hostiles) ) return healer
+    return nearest(hostiles.filter(creep => creep.getActiveBodyparts(ATTACK) > 0 ||
+        creep.getActiveBodyparts(RANGED_ATTACK) > 0 || creep.getActiveBodyparts(WORK) > 0 ||
+        creep.getActiveBodyparts(CLAIM) > 0)) || hostiles[0]
+}
+
+function towerKillTime(towers: StructureTower[], target: Creep, hostiles: Creep[]) {
+    if ( !target ) return Infinity
+    const covered = target.pos.lookFor(LOOK_STRUCTURES).some(structure => structure.structureType === STRUCTURE_RAMPART)
+    if ( covered ) return Infinity
+    let damageMultiplier = 1
+    let hits = 0
+    for ( const part of target.body ) {
+        if ( !part.hits ) continue
+        const multiplier = part.type === TOUGH && part.boost ? BOOSTS[TOUGH][part.boost].damage : 1
+        damageMultiplier = Math.min(damageMultiplier, multiplier)
+        hits += part.hits / multiplier
+    }
+    const shots = towers.map(tower => ({
+        damage: towerDamage(tower, target),
+        energy: A.res.query(tower.id, RESOURCE_ENERGY)
+    }))
+    const healing = hostileHealing(target, hostiles) / damageMultiplier
+    const net = _.sum(shots, shot => shot.damage) - healing
+    if ( net <= 0 ) return Infinity
+    const ticks = Math.ceil(hits / net)
+    const availableDamage = _.sum(shots, shot =>
+        shot.damage * Math.min(ticks, Math.floor(shot.energy / TOWER_ENERGY_COST)))
+    return availableDamage >= hits + ticks * healing ? ticks : Infinity
+}
+
+function shouldActivateSafeMode(room: Room) {
+    const controller = room?.controller
+    if ( !controller?.my || controller.safeMode || controller.safeModeCooldown ||
+        controller.upgradeBlocked || !controller.safeModeAvailable ) return false
+
+    const hostiles = room.find(FIND_HOSTILE_CREEPS).filter(creep => !creep.spawning)
+    if ( !hostiles.length ) return false
+    const threats = hostiles.map(creep => ({
+        creep,
+        melee: Math.max(calcBodyEffectiveness(creep.body, ATTACK, 'attack', ATTACK_POWER),
+            calcBodyEffectiveness(creep.body, WORK, 'dismantle', DISMANTLE_POWER)),
+        ranged: calcBodyEffectiveness(creep.body, RANGED_ATTACK, 'rangedAttack', RANGED_ATTACK_POWER)
+    })).filter(({ creep, melee, ranged }) => melee || ranged || creep.getActiveBodyparts(CLAIM) > 0)
+    if ( !threats.length ) return false
+
+    const towers = roomTowers(room)
+    const ready = P.isExisted(room.name, 'towers', 'tower') ?
+        towers.filter(tower => tower.isActive() && A.res.query(tower.id, RESOURCE_ENERGY) >= TOWER_ENERGY_COST) : []
+    const target = towerTarget(ready, hostiles)
+    const killTime = towerKillTime(ready, target, hostiles)
+    if ( threats.some(({ creep }) => {
+        const range = creep.pos.getRangeTo(controller)
+        return range <= 2 && creep.getActiveBodyparts(CLAIM) > 0 && (creep !== target || range <= killTime)
+    }) ) return true
+
+    const assets = [...room.find(FIND_MY_SPAWNS), ...towers, room.storage, room.terminal]
+    const attacks = room.getEventLog().filter(event => event.event === EVENT_ATTACK &&
+        threats.some(({ creep }) => creep.id === event.objectId))
+    return assets.some(asset => {
+        if ( !asset ) return false
+        const incomingDamage = _.sum(threats, ({ creep, melee, ranged }) => {
+            const range = creep.pos.getRangeTo(asset)
+            return (range <= 1 ? melee : 0) + (range <= 3 ? ranged : 0)
+        })
+        if ( !incomingDamage ) return false
+        const rampart = asset.pos.lookFor(LOOK_STRUCTURES).find(structure => structure.structureType === STRUCTURE_RAMPART)
+        const hits = asset.hits + (rampart?.hits ?? 0)
+        if ( incomingDamage >= hits ) return true
+        if ( incomingDamage * killTime < hits ) return false
+        return attacks.some(event => event.event === EVENT_ATTACK &&
+            (event.data.targetId === asset.id || event.data.targetId === rampart?.id))
+    })
+}
+
 function issueRoomTowerDefend(roomName: string) {
     A.proc.createProc([
         () => P.exist(roomName, 'towers', 'tower'), 
         () => {
             if ( !Game.rooms[roomName] ) return [A.proc.STOP_ERR, `${roomName} 房间无视野`] as [ typeof A.proc.STOP_ERR, string ]
-            const towers = Game.rooms[roomName].find<FIND_STRUCTURES, StructureTower>(FIND_STRUCTURES, { filter: { structureType: STRUCTURE_TOWER } })
+            const towers = roomTowers(Game.rooms[roomName]).filter(tower => tower.isActive())
             if ( towers.length === 0 ) return [A.proc.STOP_ERR, `${roomName} 房间无可用 Tower`] as [ typeof A.proc.STOP_ERR, string ]
 
-            const hostileCreeps = Game.rooms[roomName].find(FIND_HOSTILE_CREEPS)
+            const hostileCreeps = Game.rooms[roomName].find(FIND_HOSTILE_CREEPS).filter(creep => !creep.spawning)
             if ( hostileCreeps.length > 0 ) {
-                const hostileCreepsDesc = hostileCreeps.map(creep => {
-                    return {creep, hasHeal: _.filter(creep.body, desc => desc.type === HEAL && desc.hits > 0).length > 0, hasAttack: _.filter(creep.body, desc => (desc.type === ATTACK || desc.type === RANGED_ATTACK) && desc.hits > 0).length > 0, range: towers.length > 0 ? towers[0].pos.getRangeTo(creep) : 0 }
-                })
-
-                const creepsWithHeal = hostileCreepsDesc.filter(({ hasHeal }) => hasHeal)
-                const creepsWithAttack = hostileCreepsDesc.filter(({ hasAttack }) => hasAttack)
-
-                // 第一优先: 最近 Healer
-                let targetCreep = creepsWithHeal.length > 0 ? _.min(creepsWithHeal, ({range}) => range).creep : null
-                // 判定是否能构成有效攻击
-                if ( !!targetCreep ) {
-                    const healHits = _.filter(targetCreep.body, desc => desc.type === HEAL && desc.hits > 0).length * HEAL_POWER
-                    const attackHits = _.sum(_.map(towers, tower => calcTowerAttackHits(tower.pos.getRangeTo(targetCreep))))
-                    if ( healHits >= attackHits ) targetCreep = null
-                }
-                // 第二优先: 最近 Attacker
-                if ( !targetCreep ) targetCreep = creepsWithAttack.length > 0 ? _.min(creepsWithAttack, ({range}) => range).creep : null
-                if ( !targetCreep ) targetCreep = hostileCreepsDesc[0].creep
-
-                towers.forEach(tower => {
-                    if ( A.res.query(tower.id, RESOURCE_ENERGY) >= TOWER_ENERGY_COST  ) {
-                        if ( !!targetCreep ) {
-                            assertWithMsg( A.res.request({ id: tower.id, resourceType: RESOURCE_ENERGY, amount: TOWER_ENERGY_COST }) === A.proc.OK, 'issueTowerProc -> 396' )
-                            A.timer.add(Game.time + 1, id => A.res.signal(id, A.res.CAPACITY_ENERGY, TOWER_ENERGY_COST), [ tower.id ], `更新塔 ${tower.id} 的容量`)
-                            tower.attack(targetCreep)
-                        }
-                    }
+                const ready = towers.filter(tower => A.res.query(tower.id, RESOURCE_ENERGY) >= TOWER_ENERGY_COST)
+                const target = towerTarget(ready, hostileCreeps)
+                if ( target ) ready.forEach(tower => {
+                    assertWithMsg( A.res.request({ id: tower.id, resourceType: RESOURCE_ENERGY, amount: TOWER_ENERGY_COST }) === A.proc.OK, 'issueTowerProc -> 396' )
+                    A.timer.add(Game.time + 1, id => A.res.signal(id, A.res.CAPACITY_ENERGY, TOWER_ENERGY_COST), [ tower.id ], `更新塔 ${tower.id} 的容量`)
+                    tower.attack(target)
                 })
             } else {
                 const rampartsCloseToDisappear = Game.rooms[roomName].find(FIND_STRUCTURES).filter(s => s.structureType === STRUCTURE_RAMPART && s.hits <= RAMPART_DECAY_AMOUNT) as StructureRampart[]
@@ -235,11 +315,7 @@ function issueRoomAttackHealDefend(roomName: string, safePos: RoomPosition) {
     ], `${roomName} => Defense's Attacker`, true)
 
     A.proc.trigger('watch', () => {
-        const condition = isDefenseNecessary(roomName)
-        if ( condition && Game.rooms[roomName] && Game.rooms[roomName].energyCapacityAvailable < 600 && !Game.rooms[roomName].controller.safeMode ) {
-            Game.rooms[roomName].controller.activateSafeMode()
-        }
-        return Game.rooms[roomName] && Game.rooms[roomName].energyAvailable >= 600 && condition
+        return Game.rooms[roomName]?.energyAvailable >= 600 && isDefenseNecessary(roomName)
     }, [ healerProcId, attackerProcId ])
 }
 
@@ -250,9 +326,7 @@ export function issueDefendProc(roomName: string) {
     issueRoomAttackHealDefend(roomName, safePos)
     issueRoomTowerDefend(roomName)
     A.timer.add(Game.time + 1, (roomName) => {
-        const condition = isDefenseNecessary(roomName)
-        if ( condition && Game.rooms[roomName] && !Game.rooms[roomName].controller.safeMode ) {
-            Game.rooms[roomName].controller.activateSafeMode()
-        }
+        const room = Game.rooms[roomName]
+        if ( shouldActivateSafeMode(room) ) room.controller.activateSafeMode()
     }, [roomName], `检测是否启动 SafeMode`, 1)
 }

@@ -20,6 +20,7 @@ import { issuePaintProc } from './modules/paintRampart'
 import { getEnergy } from './modules/shared'
 import { issueLabProc } from './modules/labManage'
 import { issueFillProc } from './modules/normalEnergyFill'
+import { issueSafeMode } from './modules/safeMode'
 
 export function registerForRoom() {
     C.design('worker', {
@@ -63,6 +64,7 @@ function issueRoomProcesses(roomName: string) {
     // A.timer.add(Game.time + 1, roomName => A.res.print(roomName), [roomName], `输出房间 ${roomName} 资源状态`, 1)
 
     issueDefendProc(roomName)
+    issueSafeMode(roomName)
     issueFillProc(roomName)
     issueBuildProc(roomName)
     issuePaintProc(roomName)
