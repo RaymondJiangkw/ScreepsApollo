@@ -8,6 +8,7 @@ const C = require('@screeps/common/lib/constants')
 
 const sourceRoot = path.resolve(__dirname, '../../src')
 const scripts = new Map()
+const nukerCapacity = { [C.RESOURCE_ENERGY]: C.NUKER_ENERGY_CAPACITY, [C.RESOURCE_GHODIUM]: C.NUKER_GHODIUM_CAPACITY }
 
 function scriptFor(file) {
     if (!scripts.has(file)) {
@@ -41,13 +42,22 @@ class Store {
     change(resource, amount) {
         this[resource] = this.getUsedCapacity(resource) + amount
         assert(this[resource] >= 0)
-        assert(this.getFreeCapacity() >= 0)
+        assert(this.getFreeCapacity(resource) >= 0)
     }
 }
 
-function createWorld() {
+class NukerStore extends Store {
+    getFreeCapacity(resource) {
+        if (!(resource in nukerCapacity)) return null
+        return nukerCapacity[resource] - this.getUsedCapacity(resource)
+    }
+}
+
+function createWorld({ creepModule = {} } = {}) {
     const objects = new Map()
     const queues = new Map()
+    const roomQueueIds = new Map()
+    const nukers = new Map()
     const attempts = []
     const shipments = []
     const marketQueries = []
@@ -119,12 +129,51 @@ function createWorld() {
         }
     }
 
+    class StructureNuker {
+        my = true
+        structureType = C.STRUCTURE_NUKER
+        launchPending = false
+
+        constructor(room, contents) {
+            this.id = `${room.name}:nuker`
+            this.pos = new RoomPosition(12, 11, room.name)
+            this.pos.lookFor = type => {
+                assert.equal(type, C.LOOK_STRUCTURES)
+                return objects.has(this.id) ? [this] : []
+            }
+            this.store = new NukerStore(contents)
+            this.builtSignal = Apollo.proc.signal.createSignal(0)
+        }
+
+        finishConstruction() {
+            objects.set(this.id, this)
+            Apollo.res.register(this)
+            const queueId = roomQueueIds.get(this.pos.roomName)
+            if (queueId) transferModule.bindTakeOver(queueId, 'to', this.id)
+            Apollo.proc.signal.Ssignal({ signalId: this.builtSignal, request: 1 })
+        }
+
+        launchNuke() {
+            if (Object.keys(nukerCapacity).some(resource => this.store.getFreeCapacity(resource) > 0)) {
+                return C.ERR_NOT_ENOUGH_RESOURCES
+            }
+            this.launchPending = true
+            return C.OK
+        }
+
+        resolveLaunch() {
+            if (!this.launchPending) return
+            this.launchPending = false
+            for (const resource of Object.keys(nukerCapacity)) this.store.change(resource, -nukerCapacity[resource])
+        }
+    }
+
     const sandbox = {
-        ...C, Game, Memory, RoomPosition, StructureTerminal, _: lodash,
+        ...C, Game, Memory, RoomPosition, StructureTerminal, StructureNuker, _: lodash,
         console: { log: (...args) => logs.push(args.join(' ')) }
     }
     for (const name of ['StructureExtension', 'StructureLink', 'StructureSpawn', 'StructureTower',
-        'StructureLab', 'StructurePowerSpawn', 'StructureNuker']) {
+        'StructureLab', 'StructurePowerSpawn']) {
         sandbox[name] = class {}
     }
     sandbox.global = sandbox
@@ -147,14 +196,21 @@ function createWorld() {
     stub('modules/errorMapper', { sourceMappedStackTrace: error => error.stack })
     const { Apollo } = load('framework/apollo')
     stub('modules/creep', {
-        creepModule: { design() {}, acquire: () => Apollo.proc.STOP_SLEEP }
+        creepModule: { design() {}, acquire: () => Apollo.proc.STOP_SLEEP, ...creepModule }
     })
     stub('modules/plan', {
         planModule: {
-            exist: () => C.OK,
+            exist(roomName, unitName, tag) {
+                const nuker = nukers.get(roomName)
+                if (unitName !== 'centralTransfer' || tag !== 'nuker' || !nuker) return C.OK
+                return Apollo.proc.signal.Swait({ signalId: nuker.builtSignal, lowerbound: 1, request: 0 })
+            },
             existNum: () => 1,
             isExisted: roomName => Game.rooms[roomName]?.layoutReady ?? false,
-            plan: roomName => ({ leftTops: [new RoomPosition(10, 10, roomName)] })
+            plan: roomName => ({
+                leftTops: [new RoomPosition(10, 10, roomName)],
+                structures: { [C.STRUCTURE_NUKER]: [{ pos: nukers.get(roomName)?.pos }] }
+            })
         }
     })
     load('versions/beta/config.production').registerProduction()
@@ -163,9 +219,11 @@ function createWorld() {
     const { marketModule } = load('versions/beta/modules/market')
     const { allocationModule } = load('versions/beta/modules/allocation')
     const { issueCentralTransfer } = load('versions/beta/modules/centralTransfer')
+    const { registerNukerFill, issueNukerFill } = load('versions/beta/modules/nukerFill')
+    registerNukerFill()
 
     function addRoom(name, options = {}) {
-        const { mineral = C.RESOURCE_HYDROGEN, terminal = {}, storage = {}, capacity = C.TERMINAL_CAPACITY } = options
+        const { mineral = C.RESOURCE_HYDROGEN, terminal = {}, storage = {}, capacity = C.TERMINAL_CAPACITY, fixtureQueue = true } = options
         const room = {
             name, controller: { my: true, level: 6 }, layoutReady: true,
             find(type) {
@@ -176,19 +234,29 @@ function createWorld() {
             lookForAt: () => []
         }
         room.storage = {
-            id: `${name}:storage`, pos: { x: 11, y: 11, roomName: name },
+            id: `${name}:storage`, my: true, pos: { x: 11, y: 11, roomName: name },
             store: new Store(storage, C.STORAGE_CAPACITY)
         }
         room.terminal = new StructureTerminal(room, terminal, capacity)
         Game.rooms[name] = room
-        const queue = transferModule.createTakeOver()
-        queues.set(name, queue.queue)
+        const queue = fixtureQueue ? transferModule.createTakeOver() : undefined
+        if (queue) {
+            queues.set(name, queue.queue)
+            roomQueueIds.set(name, queue.queueId)
+        }
         for (const building of [room.storage, room.terminal]) {
             objects.set(building.id, building)
             Apollo.res.register(building)
-            transferModule.bindTakeOver(queue.queueId, 'all', building.id)
+            if (queue) transferModule.bindTakeOver(queue.queueId, 'all', building.id)
         }
         return room
+    }
+
+    function addNuker(room, { contents = {}, built = true } = {}) {
+        const nuker = new StructureNuker(room, contents)
+        nukers.set(room.name, nuker)
+        if (built) nuker.finishConstruction()
+        return nuker
     }
 
     function register(room, { unload = false } = {}) {
@@ -229,14 +297,15 @@ function createWorld() {
     }
 
     return {
-        addRoom, register, completeLocalMove, deliver, Game, Memory, Apollo, allocation,
+        addRoom, addNuker, issueNukerFill, issueCentralTransfer, transferModule, register, completeLocalMove, deliver, Game, Memory, Apollo, allocation,
         marketModule, attempts, shipments, marketQueries, queues, logs,
         available: (building, resource) => Apollo.res.query(building.id, resource),
         tick(time = Game.time + 1) {
             Game.time = time
+            for (const nuker of nukers.values()) nuker.resolveLaunch()
             Apollo.proc.tick()
         }
     }
 }
 
-module.exports = { createWorld, C }
+module.exports = { createWorld, C, Store }

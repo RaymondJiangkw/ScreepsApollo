@@ -21,6 +21,7 @@ import { getEnergy } from './modules/shared'
 import { issueLabProc } from './modules/labManage'
 import { issueFillProc } from './modules/normalEnergyFill'
 import { issueSafeMode } from './modules/safeMode'
+import { issueNukerFill } from './modules/nukerFill'
 
 export function registerForRoom() {
     C.design('worker', {
@@ -75,6 +76,7 @@ function issueRoomProcesses(roomName: string) {
 
     /** Central Transfer 模块 */
     const transitLink = issueCentralTransfer(roomName)
+    issueNukerFill(roomName)
     /** Source Harvest 模块 */
     const harvestSourceLinks = issueHarvestSource(roomName)
     /** Quick Energy Filling 模块 */

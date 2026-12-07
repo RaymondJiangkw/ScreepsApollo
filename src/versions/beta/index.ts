@@ -14,6 +14,7 @@ import { registerHarvestMineral } from './modules/harvestMineral'
 import { registerPaint } from './modules/paintRampart'
 import { issueHarvestDepositWatcher, registerHarvestDeposit } from './modules/harvestDeposit'
 import { registerSafeMode } from './modules/safeMode'
+import { registerNukerFill } from './modules/nukerFill'
 
 /** AI 挂载入口 */
 export function mountAll() {
@@ -50,6 +51,7 @@ export function registerAll() {
     /** Defend Room 模块 */
     registerDefendRoom()
     registerSafeMode()
+    registerNukerFill()
     /** Link Manage 模块 */
     registerLinkManage()
     /** 房间运行模块 */

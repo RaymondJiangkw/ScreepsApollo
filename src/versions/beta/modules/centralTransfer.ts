@@ -332,16 +332,17 @@ function issueCentralTransferProc(roomName: string, leftTopPos: Pos ) {
 
             if ( Object.keys(targetDict).length > 0 ) return A.proc.OK_STOP_CURRENT
             
-            // 全部转移完成
+            // 本趟卸完后归还搬运工，下一 tick 从队首选单并取货。
+            C.release(workerName, true)
+            workerName = null
             if ( currentTransferTask.finishWithdraw ) {
-                // 全部完成
-                C.release(workerName, true)
-                workerName = null
-                targetDict = {}
                 if ( currentTransferTask.callback ) A.timer.add(Game.time + 1, currentTransferTask.callback, [], `centralTransfer transfer 任务完成后执行回调函数`)
-                currentTransferTask = null
-                return [ A.proc.OK_STOP_CUSTOM, 'start' ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
-            } else return [ A.proc.OK_STOP_CUSTOM, 'withdraw' ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
+            } else {
+                insertSortedBy(takeOverQueue.queue, currentTransferTask, 'priority')
+                A.proc.signal.Ssignal({ signalId: takeOverQueue.lengthSignalId, request: 1 })
+            }
+            currentTransferTask = null
+            return [ A.proc.OK_STOP_CUSTOM, 'start' ] as [ typeof A.proc.OK_STOP_CUSTOM, string ]
         }]
     ], `${roomName} => CentralTransfer`)
 
