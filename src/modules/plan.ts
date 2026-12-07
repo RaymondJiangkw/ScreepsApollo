@@ -156,6 +156,9 @@ class PlanModule {
         if ( !(roomName in cacheDict) || !(unitName in cacheDict[roomName]) ) return null
         return cacheDict[roomName][unitName]
     }
+    getPlannedPerimeter(roomName: string): readonly Pos[] | null {
+        return this.#getUnitPos(roomName, PlanModule.PROTECT_UNIT)
+    }
     #protectRectangles: { [roomName: string]: Rectangle[] } = {}
     #getProtectRectangles(roomName: string) {
         if ( !(roomName in this.#protectRectangles) ) this.#protectRectangles[roomName] = []

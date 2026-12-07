@@ -2,6 +2,11 @@
 
 type Coord = {x: number, y: number};
 type HasPos = {pos: RoomPosition}
+type SafeMoveLevel = 0 | 1 | 2
+
+interface MoveToOpts {
+    safeMove?: SafeMoveLevel
+}
 
 interface PathfinderReturn {
     path: RoomPosition[];
@@ -18,6 +23,7 @@ interface TravelToReturnData {
 }
 
 interface TravelToOptions {
+    safeMove?: SafeMoveLevel;
     ignoreRoads?: boolean;
     ignoreCreeps?: boolean;
     ignoreStructures?: boolean;
@@ -49,6 +55,7 @@ interface TravelData {
     state: any[];
     path: string;
     flee: boolean;
+    safeMove?: SafeMoveLevel;
 }
 
 interface TravelState {

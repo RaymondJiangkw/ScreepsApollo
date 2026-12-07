@@ -77,7 +77,7 @@ test('sleeps until the calculated wake tick and does not poll during active upgr
     controller.ticksToDowngrade = THRESHOLD
     world.tick(wakeAt)
     const [upgrader] = world.acquired
-    assert.deepEqual(upgrader.body, [CARRY, WORK, MOVE])
+    assert.deepEqual(upgrader.body, [CARRY, WORK, MOVE, MOVE])
     assert.deepEqual(world.upgrades, [upgrader.name])
     assert.deepEqual(world.boosts, [])
 

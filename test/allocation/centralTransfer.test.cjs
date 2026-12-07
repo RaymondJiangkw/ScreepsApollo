@@ -18,9 +18,8 @@ function setup() {
                 assign(worker.name)
                 return C.OK
             },
-            release(name, notMove) {
+            release(name) {
                 assert.equal(name, worker.name)
-                assert.equal(notMove, true)
                 assert.equal(ready, false)
                 world.Apollo.timer.add(world.Game.time + 1, () => { ready = true }, [], '搬运工重新就绪')
                 return C.OK

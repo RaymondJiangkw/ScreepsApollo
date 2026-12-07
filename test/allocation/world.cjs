@@ -58,6 +58,7 @@ function createWorld({ creepModule = {} } = {}) {
     const queues = new Map()
     const roomQueueIds = new Map()
     const nukers = new Map()
+    const plannedPerimeters = new Map()
     const attempts = []
     const shipments = []
     const marketQueries = []
@@ -200,6 +201,7 @@ function createWorld({ creepModule = {} } = {}) {
     })
     stub('modules/plan', {
         planModule: {
+            getPlannedPerimeter: roomName => plannedPerimeters.get(roomName) ?? null,
             exist(roomName, unitName, tag) {
                 const nuker = nukers.get(roomName)
                 if (unitName !== 'centralTransfer' || tag !== 'nuker' || !nuker) return C.OK
@@ -266,6 +268,19 @@ function createWorld({ creepModule = {} } = {}) {
         issueFastUpgrade(room.name)
     }
 
+    function enableCreepSwaps(Creep, RoomPosition, PathFinder) {
+        Object.assign(sandbox, { Creep, RoomPosition, PathFinder })
+        const { mountCreepSwaps, resolveCreepSwaps } = load('versions/beta/prototypes/creeps/swap')
+        mountCreepSwaps()
+        return resolveCreepSwaps
+    }
+
+    function startQuickFill(room) {
+        sandbox.Spawn = class { spawnCreep() { return C.OK } }
+        const { issueQuickEnergyFill } = load('versions/beta/modules/quickEnergyFill')
+        Apollo.proc.inRoom(room.name, () => issueQuickEnergyFill(room.name))
+    }
+
     function register(room, { unload = false } = {}) {
         if (unload) issueCentralTransfer(room.name)
         allocationModule.register(room)
@@ -304,7 +319,18 @@ function createWorld({ creepModule = {} } = {}) {
     }
 
     return {
-        addRoom, addNuker, issueNukerFill, issueCentralTransfer, startFastUpgrade, transferModule, register, completeLocalMove, deliver, Game, Memory, Apollo, allocation,
+        addRoom, addNuker, issueNukerFill, issueCentralTransfer, startFastUpgrade, enableCreepSwaps, startQuickFill,
+        setPlannedPerimeter: (roomName, positions) => plannedPerimeters.set(roomName, positions),
+        reserveWorkPosition: (pos, type) => load('versions/beta/prototypes/creeps/workPositions').registerWorkPosition(pos, type),
+        spawnDirections: (pos, type, roomName) => load('versions/beta/prototypes/creeps/workPositions').getWorkPositionSpawnDirections(pos, type, roomName),
+        travelTo: (creep, pos, options) => load('versions/beta/prototypes/creeps/traveler').Traveler.travelTo(creep, pos, options),
+        findTravelPath: (origin, destination, options, creep) => load('versions/beta/prototypes/creeps/traveler').Traveler.findTravelPath(origin, destination, options, creep),
+        registerStructure(structure) {
+            objects.set(structure.id, structure)
+            Apollo.res.register(structure)
+            return structure
+        },
+        transferModule, register, completeLocalMove, deliver, Game, Memory, Apollo, allocation,
         marketModule, attempts, shipments, marketQueries, queues, logs,
         available: (building, resource) => Apollo.res.query(building.id, resource),
         tick(time = Game.time + 1) {

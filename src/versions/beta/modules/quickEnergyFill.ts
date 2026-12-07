@@ -7,6 +7,7 @@ import { creepModule as C } from "@/modules/creep"
 import { planModule as P } from "@/modules/plan"
 import { transferModule as T } from "@/modules/transfer"
 import { assertWithMsg, convertPosToString, getFileNameAndLineNumber, log, LOG_DEBUG } from "@/utils"
+import { registerWorkPosition } from '../prototypes/creeps/workPositions'
 
 const unitName = 'centralSpawn'
 const tagLeftContainer = 'leftContainer'
@@ -55,6 +56,8 @@ function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
     const posLeftBottomWorker: Pos  = { x: leftTopPos.x + 2, y: leftTopPos.y + 4, roomName: leftTopPos.roomName }
     const posRightTopWorker: Pos    = { x: leftTopPos.x + 4, y: leftTopPos.y + 2, roomName: leftTopPos.roomName }
     const posRightBottomWorker: Pos = { x: leftTopPos.x + 4, y: leftTopPos.y + 4, roomName: leftTopPos.roomName }
+    const workerPositions = [posLeftTopWorker, posLeftBottomWorker, posRightTopWorker, posRightBottomWorker]
+    workerPositions.forEach((pos, index) => registerWorkPosition(pos, `quickFiller${index}`))
 
     const inLeftTop = (pos: Pos) => pos.x >= leftTopPos.x + 1 && pos.y >= leftTopPos.y + 1 && pos.x <= leftTopPos.x + 3 && pos.y <= leftTopPos.y + 3
     const inLeftBottom = (pos: Pos) => pos.x >= leftTopPos.x + 1 && pos.y >= leftTopPos.y + 3 && pos.x <= leftTopPos.x + 3 && pos.y <= leftTopPos.y + 5
@@ -237,19 +240,23 @@ function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
         assertWithMsg( A.proc.signal.Ssignal( { signalId: TopSignal, request: 0 }, { signalId: BottomSignal, request: 0 } ) === A.proc.OK, getFileNameAndLineNumber() )
         /** 暂无 Structure 需要填充能量 */
         if ( structures.length === 0 ) return A.proc.STOP_SLEEP
+
+        const waitForEnergy = (missing: number) => A.res.request({
+            id: containerId, resourceType: RESOURCE_ENERGY,
+            amount: { lowerbound: Math.min(missing, CARRY_CAPACITY), request: 0 }
+        })
         for ( const structure of structures ) {
-            let amount = structure.store.getFreeCapacity(RESOURCE_ENERGY) - (issuedTransferFor[convertPosToString(structure.pos)] || 0)
-            log(LOG_DEBUG, `${structure} 能量缺口 ${structure.store.getFreeCapacity(RESOURCE_ENERGY)}, 已计划填充 ${issuedTransferFor[convertPosToString(structure.pos)] || 0}`)
-            if ( A.res.query(containerId, RESOURCE_ENERGY) <= 0 ) {
-                log(LOG_DEBUG, `${containerId} 需求 ${structure} ${amount} 数量的能量, 但只有 ${A.res.query(containerId, RESOURCE_ENERGY)}`)
-                return A.res.request({ id: containerId, resourceType: RESOURCE_ENERGY, amount: { lowerbound: CARRY_CAPACITY, request: 0 } })
-            } else amount = Math.min(amount, A.res.query(containerId, RESOURCE_ENERGY))
+            const pos = convertPosToString(structure.pos)
+            const issued = issuedTransferFor[pos] || 0
+            const missing = structure.store.getFreeCapacity(RESOURCE_ENERGY) - issued
+            const amount = Math.min(missing, A.res.query(containerId, RESOURCE_ENERGY))
+            log(LOG_DEBUG, `${structure} 能量缺口 ${missing}，已计划填充 ${issued}`)
+            if ( amount <= 0 ) return waitForEnergy(missing)
             
             assertWithMsg(A.res.request({ id: containerId, resourceType: RESOURCE_ENERGY, amount }, `issueQuickEnergyFillProc -> 255`) === OK, `quickEnergyFill -> 255`)
             energyGapPool.push(amount)
             A.proc.signal.Ssignal({ signalId: energyGapSignal, request: 1 })
-            if ( !(convertPosToString(structure.pos) in issuedTransferFor) ) issuedTransferFor[convertPosToString(structure.pos)] = amount
-            else issuedTransferFor[convertPosToString(structure.pos)] += amount
+            issuedTransferFor[pos] = issued + amount
             if ( inTop(structure.pos) ) {
                 TopPool.push( { fromId: containerId, toId: structure.id, remainingAmount: amount, currentAmount: 0 } )
                 A.proc.signal.Ssignal({ signalId: TopSignal, request: 1 })
@@ -257,6 +264,7 @@ function issueQuickEnergyFillProc(roomName: string, leftTopPos: Pos) {
                 BottomPool.push( { fromId: containerId, toId: structure.id, remainingAmount: amount, currentAmount: 0 } )
                 A.proc.signal.Ssignal({ signalId: BottomSignal, request: 1 })
             }
+            if ( amount < missing ) return waitForEnergy(missing - amount)
         }
         /** 此时所有 Structure 都完成, 自然休眠 */
         log(LOG_DEBUG, `${containerId} 发现无需填充, 休眠`)

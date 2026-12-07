@@ -3,6 +3,9 @@
  * Example: var Traveler = require('Traveler.js');
  */
 
+import { getSafeArea, isSafePosition, limitToSafeArea, respectsSafeMove, setSafeMove } from './safeMove'
+import { applyWorkPositionCosts, canEnterWorkPosition, hasWorkPositions } from './workPositions'
+
 export class Traveler {
 
     private static structureMatrixCache: {[roomName: string]: CostMatrix} = {};
@@ -19,6 +22,7 @@ export class Traveler {
      */
 
     public static travelTo(creep: Creep, destination: HasPos|RoomPosition, options: TravelToOptions = {}): CreepMoveReturnCode | ERR_INVALID_ARGS | ERR_NO_PATH {
+        const allowSwapPath = options.ignoreCreeps === undefined && !options.flee;
         _.defaults(options, { stuckValue: DEFAULT_STUCK_VALUE })
         // uncomment if you would like to register hostile rooms entered
         this.updateRoomStatus(creep.room);
@@ -27,12 +31,17 @@ export class Traveler {
             return ERR_INVALID_ARGS;
         }
 
+        destination = this.normalizePos(destination);
+        const safeMove = options.safeMove ?? 0;
+        const area = setSafeMove(creep.name, creep.pos.roomName, safeMove);
+        if (safeMove && (!isSafePosition(area, creep.pos, safeMove) || destination.roomName !== creep.pos.roomName)) {
+            return ERR_NO_PATH;
+        }
+
         if (creep.fatigue > 0) {
             Traveler.circle(creep.pos, "aqua", .3);
             return ERR_TIRED;
         }
-
-        destination = this.normalizePos(destination);
 
         // manage case where creep is nearby destination
         let rangeToDestination = creep.pos.getRangeTo(destination);
@@ -40,6 +49,7 @@ export class Traveler {
         else if ( options.range && rangeToDestination >= options.range && options.flee ) return OK;
         else if ( rangeToDestination <= 1 && !options.flee ) {
             if (rangeToDestination === 1 && !options.range) {
+                if (!respectsSafeMove(creep.name, destination) || !canEnterWorkPosition(creep, destination)) return ERR_NO_PATH;
                 let direction = creep.pos.getDirectionTo(destination);
                 if (options.returnData) {
                     options.returnData.nextPos = destination;
@@ -56,6 +66,10 @@ export class Traveler {
             (creep.memory as any)._trav = { flee: options.flee || false };
         }
         let travelData = (creep.memory as any)._trav as TravelData;
+        if ((travelData.safeMove ?? 0) !== safeMove) {
+            delete travelData.path;
+            travelData.safeMove = safeMove;
+        }
 
         let state = this.deserializeState(travelData, destination);
 
@@ -103,7 +117,10 @@ export class Traveler {
             state.destination = destination;
 
             let cpu = Game.cpu.getUsed();
-            let ret = this.findTravelPath(creep.pos, destination, options);
+            let ret = this.findTravelPath(creep.pos, destination, options, creep);
+            if (allowSwapPath && !ret.path.length) {
+                ret = this.findTravelPath(creep.pos, destination, { ...options, ignoreCreeps: true }, creep);
+            }
 
             let cpuUsed = Game.cpu.getUsed() - cpu;
             state.cpu = _.round(cpuUsed + state.cpu);
@@ -140,11 +157,13 @@ export class Traveler {
         }
 
         let nextDirection = parseInt(travelData.path[0], 10);
+        const nextPos = Traveler.positionAtDirection(creep.pos, nextDirection) || undefined;
+        if (!respectsSafeMove(creep.name, nextPos) || (nextPos && !canEnterWorkPosition(creep, nextPos))) {
+            delete travelData.path;
+            return ERR_NO_PATH;
+        }
         if (options.returnData) {
-            if (nextDirection) {
-                let nextPos = Traveler.positionAtDirection(creep.pos, nextDirection);
-                if (nextPos) { options.returnData.nextPos = nextPos; }
-            }
+            if (nextPos) options.returnData.nextPos = nextPos;
             options.returnData.state = state;
             options.returnData.path = travelData.path;
         }
@@ -243,7 +262,7 @@ export class Traveler {
      */
 
     public static findTravelPath(origin: RoomPosition|HasPos, destination: RoomPosition|HasPos,
-                                 options: TravelToOptions = {}): PathfinderReturn {
+                                 options: TravelToOptions = {}, creep?: Creep): PathfinderReturn {
 
         _.defaults(options, {
             ignoreCreeps: false, 
@@ -261,6 +280,11 @@ export class Traveler {
         destination = this.normalizePos(destination);
         let originRoomName = origin.roomName;
         let destRoomName = destination.roomName;
+        const safeMove = options.safeMove ?? 0;
+        const area = safeMove ? getSafeArea(originRoomName) : undefined;
+        if (safeMove && (!isSafePosition(area, origin, safeMove) || destRoomName !== originRoomName)) {
+            return { path: [], ops: 0, cost: 0, incomplete: true };
+        }
 
         // check to see whether findRoute should be used
         let roomDistance = Game.map.getRoomLinearDistance(origin.roomName, destination.roomName);
@@ -273,6 +297,7 @@ export class Traveler {
         let roomsSearched = 0;
 
         let callback = (roomName: string): CostMatrix | boolean => {
+            if (safeMove && roomName !== originRoomName) return false;
 
             if (allowedRooms) {
                 if (!allowedRooms[roomName]) {
@@ -311,17 +336,21 @@ export class Traveler {
             if (options.roomCallback) {
                 if (!matrix) { matrix = new PathFinder.CostMatrix(); }
                 let outcome = options.roomCallback(roomName, matrix.clone());
-                if (outcome !== undefined) {
-                    return outcome;
-                }
+                if (outcome === false) return false;
+                if (outcome === true && !safeMove && !hasWorkPositions()) return true;
+                if (outcome && typeof outcome !== 'boolean') matrix = outcome;
             }
 
-            return matrix as CostMatrix;
+            const costs = applyWorkPositionCosts(roomName, matrix, creep);
+            if (!safeMove) return costs;
+            const restricted = costs?.clone() ?? new PathFinder.CostMatrix();
+            limitToSafeArea(restricted, area, safeMove);
+            return restricted;
         };
 
         let ret = PathFinder.search(origin, {pos: destination, range: options.range!}, {
             maxOps: options.maxOps,
-            maxRooms: options.maxRooms,
+            maxRooms: safeMove ? 1 : options.maxRooms,
             plainCost: options.offRoad ? 1 : options.ignoreRoads ? 1 : 2,
             swampCost: options.offRoad ? 1 : options.ignoreRoads ? 5 : 10,
             roomCallback: callback,
@@ -339,7 +368,7 @@ export class Traveler {
                     console.log(`TRAVELER: path failed without findroute, trying with options.useFindRoute = true`);
                     console.log(`from: ${origin}, destination: ${destination}`);
                     options.useFindRoute = true;
-                    ret = this.findTravelPath(origin, destination, options);
+                    ret = this.findTravelPath(origin, destination, options, creep);
                     console.log(`TRAVELER: second attempt was ${ret.incomplete ? "not " : ""}successful`);
                     return ret;
                 }

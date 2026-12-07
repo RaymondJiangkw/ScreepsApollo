@@ -4,6 +4,7 @@
 
 import { Apollo as A } from "@/framework/apollo"
 import { assertWithMsg, generate_random_hex, largest_less_than, log, LOG_DEBUG } from "@/utils"
+import { getWorkPositionSpawnDirections } from '@/versions/beta/prototypes/creeps/workPositions'
 
 /**
  * 外部接口依赖
@@ -137,6 +138,11 @@ class CreepModule {
         })
     }
 
+    isIdle(creep: Creep): boolean {
+        const { spawnType, spawnRoomName } = creep.memory
+        return !spawnType || !!this.#repo[spawnType]?.[spawnRoomName]?.ready.includes(creep.name)
+    }
+
     /** 从本房间的空闲池借用满足条件的 Creep，不追加生产订单。 */
     tryAcquire(roomName: string, matches: (creep: Creep) => boolean, near: RoomPosition): string | undefined {
         let selected: { name: string, type: string, distance: number }
@@ -209,7 +215,7 @@ class CreepModule {
     /**
      * 归还特定的 Creep
      */
-    release(name: string, notMove: boolean = false): typeof OK {
+    release(name: string): typeof OK {
         assertWithMsg(name in Game.creeps, `无法找到 Creep '${name}' 以归还`)
         const creep = Game.creeps[name]
 
@@ -223,26 +229,15 @@ class CreepModule {
         _.pull(repo.busy, name)
         A.proc.untrackCreep(name)
         repo.spawning += 1
-        let addedBack = false
-        // 移动 creep 到空闲位置
-        A.timer.add(Game.time + 1, creepName => {
-            const creep = Game.creeps[creepName]
-            if ( !addedBack ) {
-                repo.spawning -= 1
-                if ( !creep ) {
-                    this.#replenish(spawnType, spawnRoomName, workPos)
-                    return A.timer.STOP
-                }
-                addedBack = true
+        A.timer.add(Game.time + 1, () => {
+            repo.spawning -= 1
+            if ( Game.creeps[name] ) {
                 repo.ready.push(name)
-                // 更新信号量
                 A.proc.signal.Ssignal({ signalId: repo.signalId, request: 1 })
+            } else {
+                this.#replenish(spawnType, spawnRoomName, workPos)
             }
-            if ( !creep || notMove ) return A.timer.STOP
-            if ( _.includes(repo.busy, creep.name) ) return A.timer.STOP
-            if ( creep.pos.lookFor(LOOK_STRUCTURES).filter(s => s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_ROAD).length === 0 ) return A.timer.STOP
-            creep.travelTo(creep.pos, { flee: true, ignoreCreeps: false, offRoad: true, avoidStructureTypes: [ STRUCTURE_CONTAINER, STRUCTURE_ROAD ] })
-        }, [ creep.name ], `闲置 ${creep}`, 1)
+        }, [], `归还 Creep ${name}`)
 
         return OK
     }
@@ -331,16 +326,13 @@ class CreepModule {
         repo.ready.push(name)
         A.proc.signal.Ssignal({ signalId: repo.signalId, request: 1 })
 
-        // 移动 creep 到空闲位置
+        if ( !workPos ) return
         A.timer.add(Game.time + 1, creepName => {
             const creep = Game.creeps[creepName]
             if ( !creep ) return A.timer.STOP
             if ( _.includes(repo.busy, creep.name) ) return A.timer.STOP
-            if ( !workPos ) {
-                if ( creep.pos.lookFor(LOOK_STRUCTURES).filter(s => s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_ROAD).length === 0 ) return A.timer.STOP
-                creep.travelTo(creep.pos, { flee: true, ignoreCreeps: false, offRoad: true, avoidStructureTypes: [ STRUCTURE_CONTAINER, STRUCTURE_ROAD ] })
-            } else if ( creep.pos.roomName !== workPos.roomName || creep.pos.getRangeTo(workPos) > 1 ) creep.moveTo(new RoomPosition(workPos.x, workPos.y, workPos.roomName))
-        }, [ creep.name ], `闲置 ${creep} 或 移动其到工作位置`, 1)
+            if ( creep.pos.roomName !== workPos.roomName || creep.pos.getRangeTo(workPos) > 1 ) creep.moveTo(new RoomPosition(workPos.x, workPos.y, workPos.roomName))
+        }, [ creep.name ], `移动 ${creep} 到工作位置`, 1)
     }
 
     /**
@@ -383,14 +375,6 @@ class CreepModule {
             this.#replenish(Memory.creeps[name].spawnType, Memory.creeps[name].spawnRoomName)
         }
         delete Memory.creeps[name]
-
-        // 移动 creep 到空闲位置
-        A.timer.add(Game.time + 1, creepName => {
-            const creep = Game.creeps[creepName]
-            if ( !creep ) return A.timer.STOP
-            if ( creep.pos.lookFor(LOOK_STRUCTURES).filter(s => s.structureType === STRUCTURE_CONTAINER || s.structureType === STRUCTURE_ROAD).length === 0 ) return A.timer.STOP
-            creep.travelTo(creep.pos, { flee: true, ignoreCreeps: false, offRoad: true, avoidStructureTypes: [ STRUCTURE_CONTAINER, STRUCTURE_ROAD ] })
-        }, [ name ], `闲置 ${name}`, 1)
     }
 
     constructor(context: CreepModuleContext) {
@@ -567,12 +551,19 @@ class CreepSpawnModule {
                         cost = calculateBodyCost(bodies)
                     }
                     if ( Game.rooms[roomName].energyAvailable >= cost ) {
+                        const memory = order.memory as Partial<CreepMemory> | undefined
+                        const allowed = getWorkPositionSpawnDirections(spawn.pos, memory?.spawnType, memory?.spawnRoomName)
+                        const preferred = order.workPos && spawn.pos.isNearTo(order.workPos)
+                            ? spawn.pos.getDirectionTo(order.workPos)
+                            : undefined
+                        const directions = preferred && (!allowed || allowed.includes(preferred)) ? [preferred] : allowed
+                        if ( directions?.length === 0 ) continue
                         let name = null
                         while ( !name || name in Game.creeps )
                             name = `${roomName}-${generate_random_hex(4)}`
                         const spawnReturn = spawn.spawnCreep(bodies, name, {
                             memory: { ...order.memory, spawnTime: Game.time + 1 + bodies.length * CREEP_SPAWN_TIME } as CreepMemory, 
-                            directions: (order.workPos && spawn.pos.getRangeTo(order.workPos) <= 1)? [ spawn.pos.getDirectionTo(order.workPos) ] : undefined
+                            directions
                         })
                         assertWithMsg(spawnReturn === OK, `生产 Creep [${bodies}; ${roomName}] 时, 选定的 Spawn [${spawn.id}] 无法成功生产 Creep (ERR Code: ${spawnReturn})`)
                         this.issueRegisterAfterSpawn( name, order.workPos, order.callback )

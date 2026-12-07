@@ -8,6 +8,7 @@ import { planModule as P } from "@/modules/plan"
 import { getTransferUnit, transferModule as T } from "@/modules/transfer"
 import { assertWithMsg, convertPosToString, getFileNameAndLineNumber, insertSortedBy, log, LOG_DEBUG, LOG_ERR } from "@/utils"
 import { getStorageMaintainAmount, getStorageMaintainFromTerminalList, getStorageMaxMaintainAmount, getStorageMinMaintainAmount } from "../config.production"
+import { registerWorkPosition } from '../prototypes/creeps/workPositions'
 
 const unitName = 'centralTransfer'
 const tagName = 'transferStructures'
@@ -68,6 +69,7 @@ function issueCentralTransferProc(roomName: string, leftTopPos: Pos ) {
     const posPowerSpawn = new RoomPosition(leftTopPos.x + 3, leftTopPos.y + 1, leftTopPos.roomName)
     const posTerminal = new RoomPosition(leftTopPos.x + 1, leftTopPos.y + 2, leftTopPos.roomName)
     const posWork = new RoomPosition(leftTopPos.x + 2, leftTopPos.y + 2, leftTopPos.roomName)
+    registerWorkPosition(posWork, 'centralTransferer')
     const posExtension = new RoomPosition(leftTopPos.x + 3, leftTopPos.y + 2, leftTopPos.roomName)
     const posLink = new RoomPosition(leftTopPos.x + 1, leftTopPos.y + 3, leftTopPos.roomName)
     const posFactory = new RoomPosition(leftTopPos.x + 2, leftTopPos.y + 3, leftTopPos.roomName)
@@ -333,7 +335,7 @@ function issueCentralTransferProc(roomName: string, leftTopPos: Pos ) {
             if ( Object.keys(targetDict).length > 0 ) return A.proc.OK_STOP_CURRENT
             
             // 本趟卸完后归还搬运工，下一 tick 从队首选单并取货。
-            C.release(workerName, true)
+            C.release(workerName)
             workerName = null
             if ( currentTransferTask.finishWithdraw ) {
                 if ( currentTransferTask.callback ) A.timer.add(Game.time + 1, currentTransferTask.callback, [], `centralTransfer transfer 任务完成后执行回调函数`)
