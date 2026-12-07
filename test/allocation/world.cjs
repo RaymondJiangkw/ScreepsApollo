@@ -259,6 +259,13 @@ function createWorld({ creepModule = {} } = {}) {
         return nuker
     }
 
+    function startFastUpgrade(room, labModule) {
+        stub('versions/beta/modules/labManage', { labModule })
+        const { registerFastUpgrade, issueFastUpgrade } = load('versions/beta/modules/fastUpgrade')
+        registerFastUpgrade()
+        issueFastUpgrade(room.name)
+    }
+
     function register(room, { unload = false } = {}) {
         if (unload) issueCentralTransfer(room.name)
         allocationModule.register(room)
@@ -297,7 +304,7 @@ function createWorld({ creepModule = {} } = {}) {
     }
 
     return {
-        addRoom, addNuker, issueNukerFill, issueCentralTransfer, transferModule, register, completeLocalMove, deliver, Game, Memory, Apollo, allocation,
+        addRoom, addNuker, issueNukerFill, issueCentralTransfer, startFastUpgrade, transferModule, register, completeLocalMove, deliver, Game, Memory, Apollo, allocation,
         marketModule, attempts, shipments, marketQueries, queues, logs,
         available: (building, resource) => Apollo.res.query(building.id, resource),
         tick(time = Game.time + 1) {

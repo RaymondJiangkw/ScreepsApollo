@@ -11,6 +11,9 @@ import { assertWithMsg, calcBodyEffectiveness, countBoostableBodyParts, getAvail
 import { issueBuildStructureProc } from "./buildStructure"
 import { getEnergy } from "./shared"
 
+const RCL8_DOWNGRADE_LIMIT = CONTROLLER_DOWNGRADE[8]
+const RCL8_UPGRADE_THRESHOLD = Math.floor(RCL8_DOWNGRADE_LIMIT * 0.1)
+
 /** 管理 Controller 附近的建筑 */
 type ControllerRelevantStructures = {
     [ STRUCTURE_CONTAINER ]: { pos: Pos, id: Id<StructureContainer> }, 
@@ -54,6 +57,31 @@ const controllerUnit = new ControllerUnit()
 
 function issueUpgradeProc(roomName: string) {
     let workerName = null
+    let restoringDowngrade = false
+    let upgradesRemaining = Infinity
+
+    function checkUpgrade() {
+        const controller = Game.rooms[roomName]?.controller
+        if ( controller?.my && controller.level < 8 ) {
+            restoringDowngrade = false
+            return A.proc.OK
+        }
+
+        const ticks = controller?.ticksToDowngrade ?? RCL8_DOWNGRADE_LIMIT
+        if ( controller?.my && ticks < RCL8_DOWNGRADE_LIMIT && (ticks <= RCL8_UPGRADE_THRESHOLD || restoringDowngrade) ) {
+            restoringDowngrade = true
+            return A.proc.OK
+        }
+
+        restoringDowngrade = false
+        if ( workerName ) {
+            if ( Game.creeps[workerName] ) C.release(workerName)
+            else C.cancel(workerName)
+            workerName = null
+        }
+        if ( !controller?.my ) return [A.proc.STOP_ERR, `房间 ${roomName} 找不到己方控制器`] as [typeof A.proc.STOP_ERR, string]
+        return [A.proc.STOP_SLEEP, ticks - RCL8_UPGRADE_THRESHOLD] as [typeof A.proc.STOP_SLEEP, number]
+    }
 
     function gotoController(name: string) {
         const creep = Game.creeps[name]
@@ -71,9 +99,16 @@ function issueUpgradeProc(roomName: string) {
             return A.proc.OK_STOP_CURRENT
         }
 
-        const controller = Game.rooms[roomName].controller
+        const controller = Game.rooms[roomName]?.controller
+        if ( !controller?.my ) return [A.proc.OK_STOP_CUSTOM, 'check'] as [typeof A.proc.OK_STOP_CUSTOM, string]
         /** 已经接近 Controller */
-        if ( creep.pos.roomName === roomName && creep.pos.getRangeTo(controller) <= 3 ) return A.proc.OK
+        if ( creep.pos.roomName === roomName && creep.pos.getRangeTo(controller) <= 3 ) {
+            // 游戏按成功升级的 tick 恢复固定的降级计时。
+            upgradesRemaining = restoringDowngrade
+                ? Math.ceil((RCL8_DOWNGRADE_LIMIT - controller.ticksToDowngrade) / CONTROLLER_DOWNGRADE_RESTORE)
+                : Infinity
+            return A.proc.OK
+        }
 
         creep.moveTo(controller)
         return A.proc.OK_STOP_CURRENT
@@ -95,10 +130,11 @@ function issueUpgradeProc(roomName: string) {
             return A.proc.OK_STOP_CURRENT
         }
 
-        const controller = Game.rooms[roomName].controller
-        if ( creep.store.getUsedCapacity(RESOURCE_ENERGY) === 0 ) return A.proc.OK
+        const controller = Game.rooms[roomName]?.controller
+        if ( !controller?.my || (controller.level === 8 && !restoringDowngrade) ) return A.proc.OK
+        if ( upgradesRemaining <= 0 || creep.store.getUsedCapacity(RESOURCE_ENERGY) === 0 ) return A.proc.OK
 
-        creep.upgradeController(controller)
+        if ( creep.upgradeController(controller) === OK ) upgradesRemaining--
         if ( creep.store.getUsedCapacity(RESOURCE_ENERGY) < calcBodyEffectiveness(creep.body, WORK, 'work', UPGRADE_CONTROLLER_POWER) )
             return A.proc.OK_STOP_NEXT
         return A.proc.OK_STOP_CURRENT
@@ -107,15 +143,18 @@ function issueUpgradeProc(roomName: string) {
     const gotoSource = getEnergy(roomName, () => workerName, name => workerName = name)
     const [handler, reserveLab] = L.reserve(roomName, { resourceType: RESOURCE_CATALYZED_GHODIUM_ACID, getBodyPartsCount: () => !! Game.creeps[workerName] && Game.rooms[roomName].controller.level < 8 ? countBoostableBodyParts(Game.creeps[workerName], WORK) : 0 }, false)
 
-    return A.proc.createProc([
+    A.proc.createProc([
+        [ 'check', checkUpgrade ],
+        [ 'JUMP', () => !!workerName, 'gotoSource' ],
         () => C.acquire('weak_upgrader', roomName, name => workerName = name), 
+        [ 'JUMP', () => Game.rooms[roomName]?.controller?.level === 8, 'gotoSource' ],
         ...reserveLab, 
         () => L.boost(handler, () => workerName, name => workerName = name), 
-        [ 'gotoSource', gotoSource ], 
-        () => gotoController(workerName), 
-        () => upgradeController(workerName), 
-        [ 'JUMP', () => true, 'gotoSource' ]
-    ], `${roomName} => Upgrade (always on)`)
+        [ 'gotoSource', gotoSource ],
+        () => gotoController(workerName),
+        () => upgradeController(workerName),
+        [ 'JUMP', () => true, 'check' ]
+    ], `${roomName} => Upgrade`)
 }
 
 export function registerFastUpgrade() {
@@ -130,7 +169,8 @@ export function registerFastUpgrade() {
             // 6: [ CARRY, CARRY, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE ], 
             7: [ CARRY, CARRY, CARRY, CARRY, WORK, WORK, WORK, WORK, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE ], 
             // 7: [ CARRY, CARRY, CARRY, CARRY, CARRY, CARRY, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, WORK, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE, MOVE ], 
-            8: [ CARRY, WORK, MOVE ]
+            // RCL 8 每次成功升级恢复固定的降级计时，1 WORK 足够。
+            8: [ CARRY, WORK, MOVE, MOVE ]
         }, 
         amount: 1
     })
